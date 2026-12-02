@@ -1,26 +1,93 @@
-# 文献证据笔记
+# academic-language-polish ｜ 学术语言润色
 
-`paper-evidence-notes` 接收一篇或多篇实际论文和用户的问题，生成按原文章节组织的笔记、统一的研究字段及可回查的证据。它也能围绕题目的指定范围进行问答、定向翻译、变量提取或结论核验。优先保留结论成立所需的样本、方法、对照、单位和限制条件。
+把一份学术稿件改成"语法正确、术语统一、语域得体"的版本，同时**不改变作者的主张**，并交出可逐条复核的修改说明。
 
-## 使用方法
+适配 2026 玻尔高校挑战赛 · 郑大分站赛第一期「写作02｜学术语言润色」。技能本身不绑定赛事，任何需要"润色 + 修改记录"的场景都可直接用。
 
-在**比赛平台**，将本目录的内容作为提交根目录，保证平台上入口是 `/app/submission/SKILL.md`。平台安装到 `/skills/weekly-skill` 后提供 `case.json`、任务和科研材料。运行时读取实际文件及其契约，解析写入 `/app/work`，完成的结果写入 `/app/output/result.json` 及契约要求的附件。动态读入的 `environment/resources.yaml` 由案例或环境提供，路径以现场为准。包内有最小接口示例，正式材料和评测由组织方提供。
+## 它解决什么
 
-在 **Codex 本地**，把整个目录作为名为 `paper-evidence-notes` 的 Skill 放到工作区的 `.agents/skills/paper-evidence-notes`，或使用你的 Codex 已配置的 Skill 位置，目录中应直接看到 `SKILL.md`。如刚安装的 Skill 未出现，开新会话再调用。发送附件或可读路径，可使用下方调用提示。
+基础 Agent 润色时最典型的四种失败：
 
-> 用 $paper-evidence-notes 阅读附件。按论文章节整理研究问题、样本、方法、结果和局限。请核对表 2 的对照组和单位，保留原文位置。输出 JSON 和 Markdown。
+1. **整段重写**，改完读着顺，但作者的限定词没了
+2. **术语漂移**，引言叫 `miR-21`、方法叫 `miR21`
+3. **数字被顺手改**，`0.05` 变 `0.5`，`mg/kg` 变 `mg/kg/day`
+4. **没有任何修改记录**，作者无法判断该不该接受
 
-在**其他 Agent** 中，加载 `SKILL.md` 并保留相对目录结构。输入包含论文、可选附录、任务问题和可选格式契约。按任务输出实际答案和定位。默认结果结构见 [字段字典](references/notes-schema.md)。
+本技能用脚本把 1/3 变成可检测的硬约束（`invariants.py`），用术语表把 2 变成流程前置步骤，用 `changes.tsv` 把 4 变成强制产出。
 
-- [最小调用示例](references/example.md) 提供可复制的短输入、调用和示意输出。
-- [读取与回退](references/reading.md) 说明 PDF 物理页、原文版面和异常处理。
-- [输出契约与自查](references/output-contract.md) 说明状态、结果字段和对照评测方法。
-- [GitHub 调研](references/research-sources.md) 记录实现采用的方法、固定提交链接和适用边界。
+## 快速开始
 
-## 依赖与版本
+无需安装、无需联网、无需 API key，Python 3.9+ 标准库即可。
 
-本技能版本 `1.0.0`，笔记结构版本 `1.0`。脚本以 Python 3.9 及更高版本运行，`audit_notes.py` 和文本、Markdown、DOCX、CSV/TSV、JSON 索引使用标准库。PDF 文本索引使用环境已有的 PyMuPDF（`pymupdf`）、Poppler（`pdfinfo` 和 `pdftotext`）或 pypdf。按需渲染 PDF 页使用 PyMuPDF 或 Poppler（`pdfinfo` 和 `pdftoppm`）。工具路径和版本以现场为准，清单记录实际后端及版本。脚本在本地运行，评测环境依赖已有工具。需要补齐本地 PDF 后端时，可在自己的隔离环境中运行 `python -m pip install pymupdf`。已有可用后端时可直接运行。[PyMuPDF on PyPI](https://pypi.org/project/PyMuPDF/) · [Poppler](https://poppler.freedesktop.org/) · [pypdf on PyPI](https://pypi.org/project/pypdf/)
+```bash
+python3 scripts/inventory.py  --input /input --work /app/work
+python3 scripts/term_scan.py  --work /app/work
+# 裁定 terms.csv：填 canonical，status 改 locked / waived
+# 逐句润色，写 changes.tsv（含 no_change 行）
+python3 scripts/run_checks.py --work /app/work --output /app/output   # 校验→组装→自查
+```
 
-在工作中保留对应的 `manifest.json` 与 `anchors.jsonl` 供复核。`scripts/index_source.py` 默认最多索引每轮 120 个物理页和 200 万字符，可按任务选页并查看覆盖清单。三个脚本的参数可用 `python scripts/脚本名.py --help` 查看。遇到全图扫描、加密、表格公式丢失或特定页不可读时，按具体原因回退。可打开的原页用于视觉复核，也可选用环境已有的 OCR，并记录实际覆盖和状态。当前版本对原文短摘和字段完整性做机械核验，版面、图表和证据能否支持结论需要回读原件。
+`run_checks.py` 把最后三步串起来，退出码非 0 就不用往下走；三步也可以分开跑：
 
-维护模板、字段或 CLI 时同步更新字段字典和最小示例，重跑正常输入及错锚点两条路径。对照试验方法见输出契约。仓库公开后，在提交根 `GITHUB_URL.txt` 第一行填写该版本作品的公开 GitHub 链接。若链接指向含多个作品的仓库，第二行可写本作品的相对路径，并用未登录窗口确认链接可读。
+```bash
+python3 scripts/invariants.py  --work /app/work --changes /app/output/changes.tsv
+python3 scripts/build_result.py --work /app/work --output /app/output --status ok
+python3 scripts/audit.py       --work /app/work --output /app/output
+```
+
+详细说明见 `SKILL.md`。
+
+## 目录
+
+```
+SKILL.md                      主入口：何时用、怎么用、失败怎么办
+references/
+  edit-types.md               修改类型标签 + 最小编辑原则
+  hedge-guide.md              限定强度四级表 + 否定范围 + 因果降级
+  register-guide.md           五种文体语域 + 口语/绝对化/中式英语词表
+  output-contract.md          result.json 字段、violation code 与枚举
+  example.md                  最小示例（虚构，已标注，输出可直接复现）
+scripts/
+  lib_common.py               文本工具、token 抽取、限定强度画像
+  inventory.py                盘点输入、切段切句、稳定编号
+  term_scan.py                术语候选扫描（缩写/大小写/连字符/双语/符号）
+  invariants.py               不变量校验（本项目核心）
+  build_result.py             组装 result.json 与交付文件
+  audit.py                    九项自查
+  run_checks.py               校验→组装→自查 一次跑完
+assets/
+  terms-template.csv          术语表空模板
+  style-rules.yaml            可扩展词表（脚本启动时合并）
+```
+
+## 三个核心机制
+
+**术语表前置**：`term_scan.py` 先扫出"需要裁决的地方"（缩写首现、大小写不一致、连字符混用、双语配对、高频短语），模型裁定后写 `locked`，`audit.py` 的 C3 检查强制改文里只出现 `canonical`。术语不是润色完再统一，是润色前就锁死。
+
+**不变量三层校验**：全篇多重集（数字/单位/引用/图表号/公式）＋逐条改动配对（限定强度、否定词数）＋源文改文独立对齐。第三层不读 `changes.tsv`，所以"悄悄改了但没登记""登记的和文件对不上"同样会被抓出来——评审没法靠肉眼发现的那一类，交给机器。
+
+**逐句覆盖**：每句话都要在 `changes.tsv` 里有记录，未改动的写 `no_change`。C2 按句核对（`P08(2/3)` 这种直接点名），避免"只改了前三段就说改完了"。
+
+## 为什么脚本不做润色
+
+润色是判断，不是替换：`could` 该不该留、`we think` 该改成 `we argue` 还是 `we demonstrate`，取决于作者的主张和期刊的惯例。脚本做不了这个决定，硬做就会变成同义词表式的乱改——那正是本技能要防的。
+
+所以分工是：**模型负责改，脚本负责证明它没改错**。脚本只回答"有没有丢东西、有没有加强结论、每处改动能追溯到原文吗"，答案要么过要么不过，不给模糊地带。这也让技能的行为可复现：同一份输入跑两遍，除了时间戳，`result.json` 完全一致。
+
+## 限制
+
+- 只处理文本层。扫描件无文字层时无法 OCR，会如实标 `partial`
+- `.docx` 仅提取段落文字，页眉页脚、脚注、批注不处理
+- 不做跨语言翻译（"翻译成英文"属另一任务，不触发本技能）
+- 术语正确性依赖领域知识，脚本只能保证"一致"，不能保证"选对"；选错时应在 `waived` 说明
+- 不检查参考文献真实性（无联网）
+
+## 维护
+
+- 词表扩展改 `assets/style-rules.yaml`，脚本启动时自动合并，无需改代码
+- 新增修改类型：在 `references/edit-types.md` 加一行，同时在 `audit.py` 的 `STYLE_SAFE_TYPES` 决定它是否参与过度改写检查
+- 版本变更记录在 `change_log`，与 `result.json` 同源
+
+## 版本
+
+`1.1.0` ｜ 修改类型标签 v1 ｜ 输出契约 v2（新增 alignment 层与 15 个 violation code）

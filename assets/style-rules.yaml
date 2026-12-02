@@ -1,0 +1,90 @@
+# 风格规则词表（供 scripts/lib_common.py 启动时加载，可按学科扩展）
+# 格式：一级键为词表名，下级为 `- 词条`。加载后与脚本内置词表**合并**，不替换。
+# 扩展方式：在对应键下追加词条即可；删除内置词条需改脚本。
+# 版本 1.0.0
+
+hedge_weak:
+  - may
+  - might
+  - could
+  - possibly
+  - perhaps
+  - suggest
+  - appears to
+  - seems to
+  - it is plausible
+  - 可能
+  - 或许
+  - 似乎
+
+hedge_mid:
+  - likely
+  - probably
+  - indicate
+  - consistent with
+  - tend to
+  - we argue
+  - we propose
+  - 提示
+  - 倾向
+
+hedge_strong:
+  - demonstrate
+  - show
+  - confirm
+  - establish
+  - clearly
+  - definitively
+  - significantly
+  - 显著
+  - 明确表明
+
+# 3 级：把"支持"变成"排除其他解释"。越级塞词是最常见的隐性加强，单列一级。
+# 与上面任一键重复的词以脚本内置级别为准，重复登记不会双重计数。
+hedge_strongest:
+  - prove
+  - conclusively
+  - 证明
+  - 证实
+  - 确证
+
+negation:
+  - not
+  - never
+  - none
+  - neither
+  - without
+  - 不
+  - 未
+  - 无
+  - 并非
+
+absolute:
+  - always
+  - never
+  - completely
+  - entirely
+  - unprecedented
+  - first ever
+  - 总是
+  - 全部
+  - 从未
+  - 完全
+
+colloquial:
+  - a lot of
+  - lots of
+  - huge
+  - pretty
+  - kind of
+  - sort of
+  - nowadays
+  - so far
+  - it is well known that
+  - obviously
+  - of course
+  - 很多
+  - 搞
+  - 弄
+  - 挺
+  - 众所周知

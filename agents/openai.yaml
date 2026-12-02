@@ -1,4 +1,4 @@
 interface:
-  display_name: "文献证据笔记"
-  short_description: "按原论文章节整理研究字段，并用页码、段落和图表逐条核对关键结论"
-  default_prompt: "用 $paper-evidence-notes 阅读所附论文，生成章节笔记，保留主要结论的原文证据和适用条件。"
+  display_name: "学术语言润色"
+  short_description: "在保住数字、单位、引用与限定强度的前提下润色稿件，并逐句交出原文/改文/类型/理由"
+  default_prompt: "用 $academic-language-polish 润色所附稿件，保持作者结论与数据不变，逐句记录改动理由。"

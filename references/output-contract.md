@@ -1,33 +1,118 @@
-# 案例契约与交付复核
+# 输出契约
 
-## 保留当前案例的接口
+`/app/output/result.json` 是唯一被判分读取的结构化结果。字段含义、枚举、空值规则如下。
 
-1. 读取 `/input/case.json`、`task.md` 及其引用的 `environment/resources.yaml`。先从元数据确认实际路径，再检查文件并读原件。对任务列表逐项记录交付字段、必要证据和允许的结论范围。存在多个版本时，按案例指定版本作答，记录源文件名、版本和页码基准。存在输入标签和论文冲突时，以原件为实证依据，明确报告标签差异。
-2. 查看 `output_contract` 的实际写法，区分字段、包装层、类型定义、示例和说明。若是 JSON Schema 或字段规格表，按它原样建立输出层级。若以样例提供，结合任务和说明理解它。按契约选择数组、对象、字段名、状态枚举、缺失值以及结果路径，不擅自改写原字段。官方契约之外还有明确输出要求时，在同一结构中兼容表达。若示例与明确的契约条目冲突，遵循其明确条目并记录疑义。
-3. 及早在 `/app/output/result.json` 写入合法 UTF-8 JSON 和真实 `case_id`，用契约允许的空值、失败或部分状态表达未完成项。中间步骤和原始解析先放 `/app/work`。保存可复核结果时把同目录临时文件原子替换为最终文件，避免中断损坏已有结果。
-4. 原契约如严格限制顶层键，把证据、状态、来源、不确定性和变更记录放到其规定或允许的字段。不得增删或改名。如果确实没有承载位置，且题目允许附加工件，用 `evidence-notes.json`（本技能结构）补充，并在正式输出可容纳的位置引用该工件。若既无承载位置又禁止添文件，优先保持正式文件有效，通过会话用语或契约允许的渠道解释限项。
-5. 按实际需要附文件。最终答案不能只留在会话里。用户要求机器复用时保留稳定字段、条目 ID、来源和证据。只有案例要求可编辑 Office、幻灯片或图表等时才生成相应工件，实渲染并打开有效的 PDF/PNG 预览。JSON 和 Markdown 不需要额外 Office 预览。
+## 顶层
 
-## 状态与变更
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `case_id` | string | 是 | 必须与 `/input/case.json` 的 `case_id` 逐字一致；输入缺失时用输入目录名并记入 `uncertainty` |
+| `status` | enum | 是 | `ok` / `partial` / `unable_to_determine` / `failed` |
+| `artifact` | object | 是 | 交付文件相对路径 |
+| `changes` | array | 是 | 逐句修改记录，可为空数组但须解释 |
+| `terms` | array | 是 | 术语表裁定结果 |
+| `evidence` | object | 是 | 源文件与中间件位置 |
+| `invariants` | object | 是 | 不变量校验结论 |
+| `manual_review` | array | 是 | 需作者/评审确认的条目 |
+| `uncertainty` | array | 是 | 材料缺口与假设 |
+| `change_log` | array | 是 | 本轮做了什么，逐轮追加 |
+| `summary` | object | 否 | 计数与统计，供快速判读 |
+| `skill` | object | 否 | 技能名、版本、自报模型 |
 
-采用案例原枚举。以下是本技能词汇的映射依据。一条内容没见到与整次处理失败的含义不同。
+## status 语义
 
-| 本技能状态 | 使用时机 |
+| 值 | 何时用 | 后果 |
+|---|---|---|
+| `ok` | 全部指定范围已处理，审计无 FAIL | 正常判分 |
+| `partial` | 部分段落因乱码/截断/不可读跳过，已逐段标注 | 需在 `manual_review` 说明缺口 |
+| `unable_to_determine` | 找不到稿件，或稿件无文字层且无法 OCR | 不应伪造结果 |
+| `failed` | 脚本或环境异常导致无法产出 | 附实际错误信息 |
+
+`partial` 与 `unable_to_determine` 不是失败，隐瞒缺口才是。
+
+## changes[]
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `unit_id` | string | `P03-S02` 形式，来自 `units.json`；整段级改动用 `P03` |
+| `orig` | string | 原文片段，逐字复制，不得改写后再当原文 |
+| `new` | string | 改后片段 |
+| `type` | string | 见 `edit-types.md`；不得为空 |
+| `reason` | string | 为什么改。只写"更通顺"不合格，须指到具体规则或术语条目 |
+| `term_ids` | array | 涉及术语时填 `T03` |
+| `confidence` | string | `high` / `medium` / `low` |
+| `needs_human` | bool | 需作者拍板的改动 |
+
+## terms[]
+
+```json
+{"term_id": "T03", "canonical": "mitochondrial membrane potential",
+ "variants": ["mitochondria membrane potential", "MMP"],
+ "status": "locked", "issue": "case_variant"}
+```
+
+`status`：`locked`（已定，全文强制） / `waived`（不处理，须在 `suggestion` 写原因）。`proposed` 的行不进最终结果——扫描候选未裁定等于没做。
+
+## invariants
+
+```json
+{"status": "pass", "counts": {"total": 0, "high": 0}, "violations": []}
+```
+
+`status=fail` 时**不应提交**。若因原文本身有误必须保留，把该条写入 `manual_review` 并说明依据，同时把 `invariants.status` 如实标为 `fail`——如实比好看重要。
+
+### violations[].code
+
+`invariants.py` 分三层判定。前两层看全篇词表与自报改动，第三层 `alignment` 直接拿源文和改文重做一遍段落/句子对齐，**不依赖 `changes.tsv`**——改动没登记、或登记了但内容与文件对不上，都在这一层暴露。
+
+| code | 严重度 | 含义 |
+|---|---|---|
+| `NUM_LOST` / `NUM_ADDED` | high | 数字丢失 / 凭空新增数字 |
+| `UNIT_LOST` / `UNIT_ADDED` | high / medium | 单位丢失 / 新增单位 |
+| `CITE_LOST` / `CITE_ADDED` | high | 引用编号丢失 / 补引 |
+| `FIGREF_LOST` / `FIGREF_ADDED` | high / medium | 图表指向丢失或改号 / 新增指向 |
+| `MATH_LOST` / `MATH_ADDED` | high / medium | 行内公式被改写 / 新增公式 |
+| `TAG_LOST` | medium | 上标/斜体等标记丢失 |
+| `HEDGE_STRENGTHENED` | high | 限定强度被加强（could → significantly、demonstrates → proves） |
+| `HEDGE_WEAKENED` | medium | 限定强度被削弱（demonstrates → may） |
+| `NEGATION_SHIFT` | high | 否定词数量变化，否定范围可能移动 |
+| `ABSOLUTE_ADDED` | high | 新增绝对化表述（always / 从未 / 唯一） |
+| `LOG_MISMATCH` | high | `changes.tsv` 的 `new` 与改文实际内容不一致（登记失效） |
+| `UNLOGGED_EDIT` | medium | 有改动但没有任何 `changes.tsv` 行覆盖该句 |
+| `MAJOR_REWRITE` | medium | 相似度 < 0.45 的整句重写，违背最小编辑原则 |
+| `SENTENCE_DROPPED` | medium | 整句消失（合并进相邻句的不算） |
+| `BLOCK_DROPPED` | medium | 整段消失，或段落数不匹配 |
+
+`invariants.json` 另存 `alignment[]`，逐段记录 `unchanged` / `diffed` 与未登记改动条数，供评审回查；`result.json` 只保留前 20 条 violation 以控制体积。
+
+## status 与输入的下限
+
+`build_result.py` 会拿 `units.json` 的实际状况兜底：输入缺失（`unable_to_determine`）或仅部分可读（`partial`）时，即使命令写 `--status ok` 也会被下调，并在 `change_log` 记一条 `status_downgraded`、在 `uncertainty` 写明原因。空文本配 `ok` 是评审唯一看不出来的造假方式，所以脚本直接拒绝。
+
+## 与 case 自带 output_contract 的关系
+
+`case.json` 若提供 `output_contract`，`build_result.py` 按字段名自动映射：
+
+| 契约字段名含 | 映射到 |
 |---|---|
-| `success` | 任务主要必需项已完成，原文、定位和输出可复核。原文真实未报告的字段仍可以独立标记。 |
-| `partial` | 已交付可复核的实际结果，但部分任务、材料、图表或关键证据不可用或未处理，列清漏项、影响和接管位置。 |
-| `unable_to_determine` | 主要问题没有充分证据可判断，或材料缺失、关键内容不可读、处理运行失败导致无可靠主要结果。记录实际原因，区分这几类情形。 |
-| `refused` | 由于适用规定或权限应当拒答时使用，必要时给出可做范围和原因。读取缺失或解析错误一般不是拒答。 |
+| polished / revised / final_text / text | `polished_text` |
+| change / edit / diff | `changes` |
+| term / glossary | `terms` |
+| status / state | `status` |
+| evidence / source / provenance | `evidence` |
+| uncertainty / limit | `uncertainty` |
+| manual / review | `manual_review` |
+| summary / stats | `summary` |
 
-实际来源记录到文件、页或锚点，不能用在线摘要顶替指定原件。`change_log` 记录已发生的版本、修改或回退，例如“据表 2 脚注补充单位”，并给出受影响条目或路径。初版可诚实记录首次结构化或未改动原文件，遵循契约。不要编造模型请求数、耗时、工具调用、成功率或评分。
+未命中的**必填**字段会置 `null`，并自动写入 `manual_review`；此时 `status` 降为 `partial`。看到脚本打印 `WARN unmapped contract field(s)` 就必须补齐内容再重跑，不能留着 null 交付。
 
-## 提交前复核
+完整技能层始终保存在 `skill_layer` 键下，不会因为契约字段名不同而丢失证据。
 
-- 对照任务列表检查每项和对应输出路径。校验真实 `case_id`、所有契约必需项、类型、枚举、层级、附带文件和成功状态的逻辑一致性。用 `python -m json.tool` 检查 JSON 语法。`audit_notes.py --case ... --result ...` 自动核对可识别的必需项、类型、枚举、固定值和简单封闭对象。其余字段和复杂条件按原契约人工核对。
-- 点回每个关键条目的原文。核对断言方向、比较对象、可推及范围、否定词、数字、单位、端点及时间点。证据只支撑部分断言时拆分或补充所缺锚点，或者降低判断强度。证明未报告需要相关章、表、附录的真实查阅范围。
-- 对 `manual` 证据打开对应原页或实际材料核对，记录查了什么、为什么脚本不能查、读图精度或不清楚之处。机器审计只验证是否声明人工核验，人工步骤由当前 Agent 实际执行。
-- 校验输出可再次打开，清理掉模板占位和调试元数据。读取失败仍保留已核验结果，并标清缺失、运行失败和无法判断的差别。
+## 提交前自查
 
-## 怎样证明使用增益
+```bash
+python3 -m json.tool /app/output/result.json > /dev/null   # 语法
+python3 scripts/audit.py --work /app/work --output /app/output
+```
 
-官方对照、白板和固定样本由平台执行。自己复测时把同论文和版本、相同解析方式与解析结果、模型、提示任务、预算、输入范围和输出规则固定，只切换是否加载 Skill。每组重复运行，记录首个有效交付耗时、实际重试/人工修改数、章节对齐率、已核验必需项覆盖率、关键断言有正确锚点的比例和数值/条件错误数。分母用预定义题点或待核验条目数量，留可重放的原文定位与审查记录。将复述准确、自动摘录匹配、语义证据支持三类检查分开报告。脚本自测用于验证实现，不外推为案例效果。
+九项全 PASS；`C8 result` 非 PASS 时先看打印的 `problems` 列表，逐条对应上面的字段表。
