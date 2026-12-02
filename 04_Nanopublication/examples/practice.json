@@ -1,0 +1,30 @@
+{
+  "title": "合成材料：离线断言核验练习（无真实实验）",
+  "authors": ["Synthetic fixture authors"],
+  "year": 2025,
+  "version": "simulation-1",
+  "identifier": "urn:example:nanopublication-practice",
+  "data_source": "人为编写；不代表科学发现",
+  "paragraphs": [
+    {"id":"demo-01","section":"测量","text":"在 4 °C 时，样品甲的响应时间为 6 ms。","topic":"数值和温度限定"},
+    {"id":"demo-02","section":"比较","text":"在干燥条件下，样品乙比样品丙响应更快。","topic":"方向和环境"},
+    {"id":"demo-03","section":"比较","text":"在留出集上，甲法的假阳性率低于乙法。","topic":"下行关系及划分"},
+    {"id":"demo-04","section":"比较","text":"两种模型的输出分布不同；报告没有给出大小方向。","topic":"有区别但未给方向"},
+    {"id":"demo-05","section":"否定","text":"在短期试验中，两组之间未检出显著差异。","topic":"未检出与等效"},
+    {"id":"demo-06","section":"归因","text":"在模拟日志里，湿度与报警频率相关。","topic":"相关与因果"},
+    {"id":"demo-07","section":"归因","text":"在随机切换实验的低速档中，提高电压使输出变大。","topic":"原文明示的因果及条件"},
+    {"id":"demo-08","section":"预测","text":"模型甲仅对同站点留出集预测负载。","topic":"预测与外推边界"},
+    {"id":"demo-09","section":"配置","text":"校准程序使用基准样品甲。","topic":"方法到输入的方向"},
+    {"id":"demo-10","section":"范围","text":"滞回现象出现在高压档。","topic":"现象到观察范围"},
+    {"id":"demo-11","section":"解释","text":"作者认为，时序对齐支持同步假说。","topic":"作者解释与支持强度"},
+    {"id":"demo-12","section":"限制","text":"采样时间跨度限制该模型对季节变化的分析。","topic":"限制的方向"},
+    {"id":"demo-13","section":"定义","text":"该模拟把冷态定义为低于启动阈值的状态。","topic":"局部定义"},
+    {"id":"demo-14","section":"方向","text":"在分片模式下，尾块先于索引记录提交。","topic":"缺少规范词时保留原方向"},
+    {"id":"demo-15","section":"否定","text":"设备乙在静态模式中不使用冷却泵。","topic":"明确否定"},
+    {"id":"demo-16","section":"猜测","text":"作者推测，低照下的漂移可能与侧壁反射相关。","topic":"作者假设强度"},
+    {"id":"demo-17","section":"归因","text":"论文转述他组结果：记录器甲在密闭舱内出现饱和。","topic":"他组结果与转述证据"},
+    {"id":"demo-18","section":"读表","text":"指标：等待时间；单位：ms；对象：模式 Q。","topic":"表头与数据联合证据"},
+    {"id":"demo-19","section":"读表","text":"模式 Q | 8 ms","topic":"读表数据"},
+    {"id":"demo-20","section":"并列","text":"在同一空载试验中，甲机记录到偏移，乙机记录到跳变。","topic":"拆分两个能独立为真的观测"}
+  ]
+}

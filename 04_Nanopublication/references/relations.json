@@ -1,0 +1,19 @@
+{
+  "version": "1.0",
+  "relations": {
+    "has_value": ["measured_entity", "reported_value", "One property or metric with the original denominator, time and unit."],
+    "compares_higher": ["higher_entity", "lower_entity", "Preserve measured quantity, comparator, conditions and authors' significance wording."],
+    "compares_lower": ["lower_entity", "higher_entity", "Keep the lower entity as subject even if passively phrased."],
+    "differs_from": ["first_entity", "comparator", "Difference is reported without an established direction."],
+    "reports_no_difference": ["first_entity", "comparator", "Distinguish no detected/significant difference from equivalence."],
+    "associated_with": ["focal_variable", "related_variable", "Observed association; do not infer an intervention or causation."],
+    "causally_affects": ["intervention_or_cause", "outcome", "Use only when the source explicitly asserts a supported causal effect; preserve conditions."],
+    "predicts": ["predictor_or_model", "predicted_outcome", "Prediction under a specified evaluation design, not causal or universally valid."],
+    "uses": ["study_or_method", "input_or_method", "Retain the study or configuration scope."],
+    "is_observed_in": ["phenomenon", "population_or_setting", "Local observed scope; do not imply presence elsewhere."],
+    "supports": ["specific_evidence", "hypothesis", "State authors' wording and explain why it is support rather than proof."],
+    "limits": ["condition_or_limitation", "affected_claim_or_method", "Attribute limitations to source and keep their scope."],
+    "defines": ["term", "definition", "Use the paper's scope; distinguish definitions from observed results."],
+    "other_reported": ["source_subject", "source_object", "Record relation_label with the original directional predicate; do not generalize."]
+  }
+}

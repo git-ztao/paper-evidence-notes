@@ -1,0 +1,5 @@
+{
+  "case_id":"example-not-official",
+  "target_language":"zh-CN",
+  "output_contract":{"fields":["status","bilingual_segments","glossary","sources","uncertainty","change_log"]}
+}
