@@ -26,9 +26,7 @@ python scripts/kg_query.py --graph out/graph.json metrics --node YOLOv10
 python scripts/kg_query.py --graph out/graph.json conflicts
 ```
 
-只找**同一对对象、方向相反**的 `outperforms`。这是跨文献阅读最容易漏掉的东西：两篇
-都说自己更好，而两段原文常常分处两页。输出并列两段引文，回答时**不要选边**，要写
-"文献 A（p2）称…，文献 B（p5）称…，条件分别为…"。
+从有证据的 `direct` 边找名称相同的一对对象字面方向不同的关系，以候选返回两个证据和原有条件。它不证明对象身份、样本和测试条件相同；不能写成科学矛盾或作胜负判断。没有候选时只说明在这批材料和规则下未检出。
 
 ### 4. path — 两点之间有没有证据链
 
@@ -36,7 +34,7 @@ python scripts/kg_query.py --graph out/graph.json conflicts
 python scripts/kg_query.py --graph out/graph.json path --from YOLOv8 --to YOLOv10
 ```
 
-最多 3 步。`answered=false` 只说明"图上没有有证据的路径"，**不等于**"两者无关"。
+最多 3 步，只用 `direct` 边。返回 `traversal`（沿边或逆边），连接路径不构成传递关系，也不能倒置任一因果或比较。`answered=false` 不等于“两者无关”。
 
 ### 5. ask — 用自然语言问
 
@@ -44,8 +42,19 @@ python scripts/kg_query.py --graph out/graph.json path --from YOLOv8 --to YOLOv1
 python scripts/kg_query.py --graph out/graph.json ask --query "哪个方法优于 YOLOv9"
 ```
 
-按词找锚点；词不全时返回 `answered=false` 与 `missing_terms`。这时应在回答里写
-"材料中未出现 X"，而不是替换成相近的词。
+自然语言入口是基于空格的检索，未识别或歧义则返回 `answered=false` 与 `missing_terms`，这不证明材料无该对象。正式作答应先转换为明确的源限定查询。多论文同名请用 `--node "source_id::对象名"`，或用图谱实际节点 ID。
+
+在评测入口执行面向实际论文的三条或更多查询：
+
+```json
+[
+  {"id":"q1","type":"neighbors","node":"source-a::HypotheticalMethod"},
+  {"id":"q2","type":"metrics","node":"source-a::HypotheticalMethod"},
+  {"id":"q3","type":"path","from":"source-a::HypotheticalMethod","to":"source-b::HypotheticalMethod"}
+]
+```
+
+将实际查询写为 `/app/work/queries.json`，传 `harness_entry.py --queries /app/work/queries.json`；示例 ID 与对象仅说明接口，不是答案。每个查询都保留结果子图或缺口，不用猜测替换失败的问题。
 
 ## 引用写法
 
@@ -56,7 +65,7 @@ YOLOv10 在 COCO 上报告 53.4 AP（paper_a.pdf p1：“YOLOv10 优于 YOLOv9�
 
 规则：
 
-- 关系引用写 `A —关系→ B`，并在括号里给 `doc p页码` 与原文片段；
+- 关系引用写 `A —关系→ B`，括号给实际位置（JATS 段落 ID、真实 PDF 物理页或文本行）与原文片段；
 - 只引用 `direct`；`coincident` 必须写成"同一段提到"；
 - 数值必须带单位；原文没写单位就写"单位未报告"；
 - 冲突必须两段都引，且指出各自的条件（模型尺度、数据集、预算）。

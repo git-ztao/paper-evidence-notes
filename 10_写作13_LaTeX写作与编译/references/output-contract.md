@@ -1,7 +1,7 @@
 # 输出契约
 
 入口：`scripts/harness_entry.py --input <dir> --out <dir>`。
-产物固定六个文件，缺任何一个都说明运行没有走完。
+有效工程有六个核心报告，并另附实际存在的 `project-NNN/`、`changes.diff`、运行日志和收敛后的 PDF。无法分析输入时先返回可读的 `result.json`。
 
 | 文件 | 给谁看 | 内容 |
 |-|-|-|
@@ -19,12 +19,12 @@
 ```jsonc
 {
   "case_id": "latex-case",          // 来自 case.json 的 case_id/id，缺省为 latex-case
-  "skill": {"name": "latex-build-checker", "version": "1.0.0"},
+  "skill": {"name": "latex-build-checker", "version": "1.1.0"},
   "question": null,                  // case.json 里的 question/task 原样透传
   "status": "success|partial|error",
   "status_reason": ["..."],          // 人类可读，至少一条
   "inputs": {
-    "main": "paper.tex",             // 主文件（含 \documentclass 的最大文件）
+    "main": "paper.tex",             // 明确指定、唯一新版或唯一主文件
     "tex_files": ["paper.tex"],
     "included": ["chapter1.tex"],    // 经 \input/\include 引入
     "bib": ["refs.bib"],
@@ -58,6 +58,10 @@
   "diff": null,                      // 没有改稿时为 null
   "findings": [ /* 见下 */ ],
   "artifacts": ["result.json", "..."],
+  "project": {"main": "project-001/paper.tex", "root": "project-001", "inputs": [], "skipped": []},
+  "sources": [{"path": "paper.tex", "sha256": "..."}],
+  "change_log": [{"action": "staged_project", "path": "project-001/paper.tex"}],
+  "output_contract": null,
   "repro": {
     "verified": false,               // 没有 .log 就是 false，不允许是 true
     "evidence": "static|log",
@@ -99,7 +103,8 @@
 | 没有 `.tex`，或没有任何文件含 `\documentclass` | `error` |
 | 存在 `severity == "error"` 的 finding | `partial` |
 | 无引擎（`build.mode == "static"`） | `partial` |
-| 上述都不成立 | `success` |
+| 真编译未收敛、PDF 没生成、契约字段未落实 | `partial` |
+| 真编译收敛且无未完成项 | `success` |
 
 注意：**无引擎一定是 `partial`**。这是有意的——静态检查做得再好，也没验证过产物。
 `status_reason` 会写明是哪一种 `partial`。
@@ -127,7 +132,7 @@
 
 原稿/改稿的识别：文件名含 `original|orig|before|old|初稿|原稿` 与
 `revised|revision|fixed|new|draft|改|修订|修改|v2|v3`。
-两边都识别不到但有且仅有两个含 `\documentclass` 的文件时，按修改时间分。
+也可传 `--original` 和 `--revised`。存在多个独立主文件又无法确定最终稿时传 `--main`；修改时间不用于选择版本。
 
 ---
 
@@ -155,5 +160,4 @@
 | 码 | 含义 |
 |-|-|
 | 0 | `success` 或 `partial`（有结果可看） |
-| 1 | `error`（输入无法分析） |
-| 2 | 找不到 `.tex` |
+| 2 | 输入无法分析、入口不明确或 CLI 参数错误 |

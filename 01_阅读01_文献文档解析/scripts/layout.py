@@ -321,20 +321,28 @@ def find_gutter(lines, page_width):
     # a gutter lives in the middle 45% of the text span
     i = int(buckets * 0.30)
     limit = int(buckets * 0.72)
+    # A genuine gutter may be crossed by an occasional spanning heading.
+    cover_limit = max(0, int(len(body) * 0.20))
     while i < limit:
-        if cover[i] == 0:
+        if cover[i] <= cover_limit:
+            floor = cover[i]
             j = i
-            while j < limit and cover[j] == 0:
+            while j < limit and cover[j] == floor:
                 j += 1
             a, b = lo + i * step, lo + j * step
             if b - a >= max(6.0, page_width * 0.012):
                 left = [l for l in body if l.x1 <= b - 1]
                 right = [l for l in body if l.x0 >= a + 1]
                 crossing = [l for l in body if l.x0 < a and l.x1 > b]
-                if (len(left) >= 3 and len(right) >= 3
+                # Baselines on both sides must overlap vertically. Otherwise
+                # a sequence of indented / short prose is not a column split.
+                overlap = (min(max(l.y for l in left), max(l.y for l in right))
+                           - max(min(l.y for l in left), min(l.y for l in right))
+                           if left and right else -1.0)
+                if (len(left) >= 3 and len(right) >= 3 and overlap >= 5
                         and len(left) + len(right) >= 0.6 * len(body)
                         and len(crossing) <= len(body) * 0.45):
-                    score = len(left) + len(right)
+                    score = (len(left) + len(right), -floor, b-a)
                     if best is None or score > best[0]:
                         best = (score, a, b)
             i = j
@@ -357,8 +365,19 @@ def order_lines(lines, page_width):
     ordered = []
     band = []
     bands = []
-    for line in sorted(lines, key=lambda l: -l.y):
-        if line.x0 < a - 1 and line.x1 > b + 1:
+    by_y = sorted(lines, key=lambda l: -l.y)
+    base = body_size(by_y)
+    for i, line in enumerate(by_y):
+        # A short full-page caption or heading can sit against the left
+        # margin. When it is below both preceding columns (not paired at its
+        # own y) preserve it as a band boundary as well.
+        counterpart = any(other.x0 >= a-1 and abs(other.y-line.y) < 1.4*line.size
+                          for other in by_y[max(0, i-4):i+5] if other is not line)
+        just_below_right = any(other.x0 >= a-1 and other.y > line.y
+                               for other in by_y[max(0, i-6):i])
+        short_separator = (line.x1 <= b+1 and not counterpart and just_below_right
+                           and (bool(caption_confidence(line.text)) or line.size > 1.20*base))
+        if (line.x0 < a - 1 and line.x1 > b + 1) or short_separator:
             bands.append((band, line))
             band = []
         else:
@@ -381,6 +400,8 @@ def order_lines(lines, page_width):
             ordered.extend(sorted(left, key=lambda l: -l.y))
             ordered.extend(sorted(right, key=lambda l: -l.y))
         ordered.extend(sorted(stray, key=lambda l: -l.y))
+        if _sep is not None:
+            ordered.append(_sep)
     return ordered, (a, b)
 
 
@@ -469,6 +490,8 @@ def assemble(lines, base, page_width, drop_table=True):
             cur["text"] = _join_wrapped(cur["text"], line.text)
             cur["_last"] = line
             cur["x1"] = max(cur["x1"], line.x1)
+            cur["x0"] = min(cur["x0"], line.x0)
+            cur["baselines"].append([round(line.x0, 1), round(line.y, 1), round(line.x1, 1)])
     for p in paras:
         p.pop("_last", None)
     return paras
@@ -522,6 +545,7 @@ def _new_para(line):
     role = classify_line(line)
     return {"text": line.text, "page": line.page, "x0": line.x0, "x1": line.x1,
             "y": line.y, "size": line.size, "col": line.col,
+            "baselines": [[round(line.x0, 1), round(line.y, 1), round(line.x1, 1)]],
             "role_hint": role, "_last": line}
 
 
@@ -560,6 +584,8 @@ def role_of(para, base):
         return "reference", 0
     if para["role_hint"] == "caption":
         return "caption", 0
+    if para["role_hint"] == "formula":
+        return "formula", 0
     prose = ("。" in t) or t.endswith("，") or t.endswith(",") or len(t) > 110
     m = re.match(r"^(\d{1,2}(?:\.\d{1,2}){0,3})[、.\s]\s*(\S.{0,88})$", t)
     if m and not prose:

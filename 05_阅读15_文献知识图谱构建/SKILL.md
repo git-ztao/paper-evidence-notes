@@ -1,6 +1,6 @@
 ---
 name: paper-knowledge-graph
-description: 从科研文献构建可回查的知识图谱：抽取方法、数据集、指标、任务与结论等实体，只在同一句原文里建立关系，保守合并别名，并把每个节点与每条边绑回文献的具体页码与原文片段。当任务需要"从几篇论文里建图谱/回答跨文献比较/找相互矛盾的结论/导出可读图谱"时使用。
+description: 从科研文献及给定的多篇 JSON/JATS 语料建立有据可查的知识图谱；分离每篇论文的实体、样本和测试条件，核对别名和证据，执行比较、邻居、指标及路径查询。证据保留原论文段落、真实 PDF 物理页或文本行。
 ---
 
 # 文献知识图谱：抽得准、连得对、对得齐、回得去
@@ -14,9 +14,11 @@ description: 从科研文献构建可回查的知识图谱：抽取方法、数�
 python scripts/harness_entry.py            # --input /input --out /app/output
 ```
 
-它读 `/input/case.json`（`case_id`/`question`）→ 找齐材料（`case.json` 提到的或
-同目录的 pdf/md/txt/docx）→ 建图 → 用**原文重新校验** → 导出 GraphML/Markdown/HTML
-→ 跑四条固定查询（冲突、邻居、数值、路径）→ 写 `/app/output/result.json`。
+先读 `/input/case.json`、实际 `task.md`、如有的 `environment/resources.yaml`，按实际题目、来源和必要的输出字段开工。脚本识别两篇语料的 `corpus-manifest.json` 和独立论文 JSON；否则按 `case.json` 与实际文件选择 PDF/Markdown/TXT/DOCX，忽略题面文件。先建图再用原始文件重校验，之后导出 GraphML/Markdown/HTML、执行查询并写 `result.json`。对于正式路径，用 `python /skills/weekly-skill/scripts/harness_entry.py --input /input --out /app/output`；中间文件及 Agent 创建的查询计划放 `/app/work`。
+
+两篇语料使用独立 `source_id` 与原 JATS `paragraph_id`；不要把汇总根论文元数据传递给第二篇，不重复计入同篇不同格式。不把相同方法/材料名称当成同一物理样品或同一实验。对于 OCR、失去格式的公式或没有图像的地方，使用实际给定的出版者 XML 核对可见信息，把缺失的图像和原始数据写进不确定性，不做读图估值。
+
+运行后先核对来源清单、别名候选、方向和条件，再按 [查询接口](references/query-guide.md) 组织至少三条与实际案例相关的查询；对可执行部分用 `--queries`，不能解析的自然语言先转成明确的节点/关系查询。逐条语义复核关键边、对照对象、引用归因及指标主语；`direct` 仅表示规则识别与机械重放通过。未被脚本识别的但需回答的事项，从实际段落给可复核答复或明确缺口，再按 [输出契约](references/output-contract.md) 填原字段；不要用无关的默认查询代替题目查询。
 
 跑完先看 `status`：`success` 才可对外引用；`partial` 时必须读 `status_reason` 与
 `validation.problems`，把"哪条关系不可信"写进回答。
@@ -37,10 +39,10 @@ python scripts/kg_export.py   --graph out/graph.json --out out
 
 | 要求 | 做法 | 可验证点 |
 |-|-|-|
-| 抽得准 | 只抽原文出现的字面串；正则命中才建节点 | 每个节点带≥1条 `evidence`（doc/page/offset/quote） |
-| 连得对 | 关系必须有**同句**原文同时含两端；主语按线索词左右就近判定，主语不是数据集/指标 | `strength=direct` 的边，`validate` 会验证引文含两端名 |
-| 对得齐 | 只合并大小写/连字符/空格/复数差异与原文声明的"全称（缩写）" | 合并留 `reason` 与 `evidence`；其余进 `alias_candidates` 待人工 |
-| 回得去 | 节点与边都存页码与字符偏移 | `kg_validate.py` 重读原文逐条比对，改一个字就 FAIL |
+| 抽得准 | 只抽原文出现的名字及陈述；正则命中后用证据约束 | 每个节点带原文件及原文位置 |
+| 连得对 | 关系要求原文同时有两端和线索；否定、假设与转述不进入肯定关系查询 | `validate` 重放全文证据和词序，语义由 Agent 核查 |
+| 对得齐 | 只做安全拼写归一和当前论文中明示的全称/缩写；同篇冲突或跨篇同名另记候选 | 记录合并、未合并依据及证据 |
+| 回得去 | 结构化语料用源 ID、段落 ID、JSON Pointer 及偏移；文本用行，PDF 用物理页 | `kg_validate.py --corpus …` 重新加载实物核验 |
 
 ## 四类查询（都带证据）
 
@@ -52,8 +54,7 @@ kg_query.py path --from A --to B         # 有证据支持的路径（≤3 步�
 kg_query.py ask --query "谁优于 YOLOv9"   # 术语不全时回答 answered=false 并列出缺哪些词
 ```
 
-回答里引用关系时写：`A —outperforms→ B（paper_a.pdf p3：“…原文…”）`。
-`strength=coincident` 的边只能作"同段提及"，不能说成结论。
+回答里引用关系时写：`A —outperforms→ B（source-A，JATS p13：“…原文…”；限定：…）`；只有实际 PDF 时使用物理页。`strength=coincident` 只是候选/否定/转述的共现上下文，不是肯定事实；跨篇反向是待核对的候选，并不自动证明条件可比。
 
 ## 明确不做的事
 
@@ -73,7 +74,7 @@ scripts/kg_export.py     GraphML / Markdown / 自包含 HTML
 scripts/harness_entry.py 评测环境入口
 scripts/pdfread.py       PDF 词法/对象/字体/内容流（含 AES 解密）
 scripts/layout.py        行、分栏、页眉页脚、段落
-tests/                   自测（含冲突语料）+ 负向测试（篡改必被抓）
+examples/                最小示例语料：两份结论相反的虚构短文
 ```
 
 ## 参考
@@ -82,3 +83,4 @@ tests/                   自测（含冲突语料）+ 负向测试（篡改必�
 - `references/query-guide.md` — 四类查询的用法与引用写法
 - `references/output-contract.md` — result.json / graph.json 字段
 - `references/example.md` — 输出样例（示例，非正式答案）
+- `references/github-comparison.md` — 借鉴的同类技能、实际改进和范围

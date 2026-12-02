@@ -20,7 +20,10 @@ import argparse
 import io
 import json
 import os
+import re
+import shutil
 import sys
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -33,8 +36,9 @@ import texrefs                                             # noqa: E402
 import texrep                                              # noqa: E402
 import texscan                                             # noqa: E402
 import report as report_mod                                # noqa: E402
+import project                                             # noqa: E402
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 NAME = "latex-build-checker"
 
 REVISED_HINTS = ("revised", "revision", "fixed", "new", "draft", "改",
@@ -60,15 +64,17 @@ def find_tex(root, case):
             if os.path.exists(cand):
                 named.append(os.path.abspath(cand))
     if named:
-        return sorted(set(named))
+        # Named sources are selection hints; still inventory supported children.
+        named = [p for p in named if project.in_dir(p, root)]
     found = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames
-                       if d not in ("__pycache__", ".git", "output")]
+                       if d not in project.BLOCK_DIR and not d.startswith("project-")
+                       and not project.linked(Path(dirpath) / d)]
         for name in filenames:
-            if name.lower().endswith(".tex"):
+            if name.lower().endswith(".tex") and not project.linked(Path(dirpath) / name):
                 found.append(os.path.join(dirpath, name))
-    return sorted(found)
+    return sorted(set(found + named))
 
 
 def pick_main(tex_files):
@@ -79,7 +85,7 @@ def pick_main(tex_files):
             text, _enc = texscan.read_text(path)
         except OSError:
             continue
-        if "\\documentclass" in text:
+        if re.search(r"(?m)^\s*\\documentclass\b", text):
             mains.append((os.path.getsize(path), path, text))
     if not mains:
         return None, []
@@ -88,18 +94,13 @@ def pick_main(tex_files):
 
 
 def classify(files):
-    """Split candidates into (original, revised) by name, else by mtime."""
+    """Split by actual revision labels; filesystem time is not revision evidence."""
     revised = [f for f in files
                if any(h in os.path.basename(f).lower() for h in REVISED_HINTS)]
     original = [f for f in files
                 if any(h in os.path.basename(f).lower() for h in ORIGINAL_HINTS)]
-    if revised and original:
+    if len(revised) == len(original) == 1 and revised[0] != original[0]:
         return original[0], revised[0]
-    if len(files) == 2:
-        first, second = files
-        if os.path.getmtime(second) >= os.path.getmtime(first):
-            return first, second
-        return second, first
     return None, None
 
 
@@ -121,7 +122,7 @@ def related_files(main_path, root):
     return sorted(set(bibs)), sorted(set(support))
 
 
-def resolve_includes(main_path, limit=60):
+def resolve_includes(main_path, root=None, limit=60):
     """Files pulled in with \\input / \\include, transitively.
 
     Half of a real manuscript lives in these, so a checker that only reads the
@@ -137,7 +138,8 @@ def resolve_includes(main_path, limit=60):
     import re
     seen = {os.path.abspath(main_path)}
     order, queue, missing = [], [os.path.abspath(main_path)], []
-    pattern = re.compile(r"\\(?:input|include|subfile)\s*\{([^}]+)\}")
+    root = root or os.path.dirname(main_path)
+    pattern = re.compile(r"\\(?:input|include|subfile)\s*(?:\{([^}]+)\}|([^\s%{}]+))")
     while queue and len(order) < limit:
         path = queue.pop(0)
         try:
@@ -145,13 +147,18 @@ def resolve_includes(main_path, limit=60):
         except OSError:
             continue
         base = os.path.dirname(path)
+        src_scan = texscan.scan_file(path)
+        ignores = [(r["start"], r["end"]) for k in ("comments","verbatim") for r in src_scan[k]]
         for match in pattern.finditer(text):
-            raw = match.group(1).strip()
+            if any(a <= match.start() < b for a,b in ignores):
+                continue
+            raw = (match.group(1) or match.group(2)).strip()
             if not raw or "\\" in raw:
                 continue
-            candidates = [os.path.join(base, raw),
-                          os.path.join(base, raw + ".tex")]
-            resolved = next((c for c in candidates if os.path.exists(c)), None)
+            candidates = [os.path.join(folder, stem) for folder in (os.path.dirname(main_path), base)
+                          for stem in (raw, raw + ".tex")]
+            resolved = next((c for c in candidates if project.in_dir(c, root)
+                             and os.path.isfile(c) and not project.linked(Path(c))), None)
             if resolved is None:
                 missing.append({"raw": raw, "file": os.path.basename(path),
                                 "line": text.count("\n", 0, match.start()) + 1,
@@ -166,7 +173,9 @@ def resolve_includes(main_path, limit=60):
     return order, missing
 
 
-def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
+def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4, *, main_name=None,
+        original_name=None, revised_name=None, case_file=None, overrides=None, bundle=None,
+        static_only=False):
     if not os.path.isdir(input_dir):
         sys.stderr.write("input directory does not exist: %s\n" % input_dir)
         return 2
@@ -176,8 +185,13 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
         sys.stderr.write("output path exists and is not a directory: %s\n"
                          % out_dir)
         return 2
-    case = _read_json(os.path.join(input_dir, "case.json"))
-    case_id = str(case.get("case_id") or case.get("id") or "latex-case")
+    if input_dir == out_dir:
+        sys.stderr.write("use a distinct output directory\n")
+        return 2
+    case_path = Path(case_file or os.path.join(input_dir, "case.json"))
+    case = _read_json(case_path)
+    case = case if isinstance(case, dict) else {}
+    case_id = case.get("case_id", case.get("id", "latex-case"))
     result = {
         "case_id": case_id,
         "skill": {"name": NAME, "version": VERSION},
@@ -193,22 +207,55 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
         "artifacts": [],
         "repro": {},
         "uncertainty": [],
+        "sources": [],
+        "change_log": [],
     }
+
+    def fail(reason):
+        result["status_reason"] = [reason]
+        result["uncertainty"].append({"kind": "input_unusable", "note": reason})
+        project.bind_contract(result, case, overrides or {})
+        _write(out_dir, "result.json", result)
+        return 2
+
+    if case_file or case_path.exists():
+        try:
+            supplied_case = json.loads(case_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(supplied_case, dict):
+                return fail("case.json 必须是 JSON 对象")
+        except (OSError, ValueError) as exc:
+            return fail("无法读取原始 case.json: " + str(exc))
 
     tex_files = find_tex(input_dir, case)
     if not tex_files:
-        result["status_reason"] = ["输入目录中没有 .tex 文件"]
-        _write(out_dir, "result.json", result)
-        sys.stderr.write("no .tex found under %s\n" % input_dir)
-        return 2
+        return fail("输入目录中没有 .tex 文件")
 
     main_path, all_mains = pick_main(tex_files)
     if main_path is None:
-        result["status_reason"] = [
-            "%d 个 .tex 文件中没有找到 \\documentclass，无法确定主文件"
-            % len(tex_files)]
-        _write(out_dir, "result.json", result)
-        return 2
+        return fail("%d 个 .tex 文件中没有找到 \\documentclass，无法确定主文件" % len(tex_files))
+    original, revised = classify(all_mains)
+    try:
+        original_hint = original_name or case.get("original_tex")
+        revised_hint = revised_name or case.get("revised_tex")
+        main_hint = main_name or case.get("main_tex") or case.get("main_file")
+        if original_hint:
+            original = str(project.pin(input_dir, original_hint))
+        if revised_hint:
+            revised = str(project.pin(input_dir, revised_hint))
+        if main_hint:
+            main_path = str(project.pin(input_dir, main_hint))
+        elif revised:
+            main_path = revised
+        elif len(all_mains) > 1:
+            return fail("多个独立主文件，无法可靠选择；请按实际任务用 --main 指定")
+        if main_path not in all_mains:
+            return fail("所选主文件没有可识别的 \\documentclass")
+        required_case = case.get("required_fields")
+        if not required and isinstance(required_case, list) and all(isinstance(x, str) for x in required_case):
+            required = required_case
+        staged = project.stage(input_dir, main_path, out_dir)
+    except (OSError, ValueError, TypeError) as exc:
+        return fail(str(exc))
 
     bib_files, support = related_files(main_path, input_dir)
     bib_texts = {}
@@ -221,7 +268,7 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
 
     # \input / \include: check the children too, and pool their labels so a
     # \ref in the main file to a label in a chapter is not called undefined.
-    included, missing_includes = resolve_includes(main_path)
+    included, missing_includes = resolve_includes(main_path, input_dir)
     include_scans = []
     extra_labels = {}
     for path in included:
@@ -267,15 +314,21 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
                        key=miss["key"])
         findings.extend(report.items)
 
-    engines = texbuild.detect_engines()
-    chosen = None
-    if engines:
-        if engine_name:
-            chosen = next((e for e in engines if e["name"] == engine_name), None)
-        chosen = chosen or engines[0]
+    desired = engine_name or case.get("engine")
+    if not desired and any(c["name"] in ("setmainfont", "setsansfont", "setCJKmainfont") or
+                           (c["name"] in ("usepackage", "documentclass") and
+                            re.search(r"\b(?:fontspec|xeCJK|ctex|ctexart|ctexrep|ctexbook)\b", c.get("arg") or ""))
+                           for c in scan["commands"]):
+        desired = "xelatex"
+    engines = [] if static_only else texbuild.detect_engines(desired) if isinstance(desired, str) or desired is None else []
+    if not engines and not static_only and desired == "xelatex" and not (engine_name or case.get("engine")):
+        engines = texbuild.detect_engines("tectonic")
+    chosen = engines[0] if engines else None
 
     if chosen:
-        build = texbuild.run_live(main_path, chosen, out_dir, max_runs=max_runs)
+        build = texbuild.run_live(Path(out_dir) / staged["main"], chosen, out_dir,
+                                 max_runs=max_runs, bundle=bundle)
+        build["planned"] = texbuild.plan_rounds(scan, ref_data)
         parsed = build.get("parsed") or {}
         for err in parsed.get("errors", []):
             findings.append({
@@ -330,7 +383,7 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
             "line": None,
             "col": None,
             "snippet": "",
-            "message": "本机未检测到 TeX 发行版，本次为源码级静态检查",
+            "message": "未启用或未检测到所需的 TeX 引擎，本次为静态检查",
             "root_cause": "静态检查能覆盖源码层面的绝大多数编译失败原因，"
                           "但无法确认宏包/字体版本，也无法给出产物哈希",
             "fix": "安装 TeX Live（或 MiKTeX）后重跑，即可得到真实 .log 与 .pdf",
@@ -339,7 +392,6 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
         })
 
     diff_findings, diff_summary = [], None
-    original, revised = classify(all_mains)
     if original and revised and original != revised:
         old_scan = texscan.scan_file(original)
         new_scan = (scan if os.path.abspath(revised)
@@ -347,12 +399,36 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
         diff_findings, diff_summary = texdiff.compare(old_scan, new_scan)
         diff_summary["original"] = os.path.basename(original)
         diff_summary["revised"] = os.path.basename(revised)
+        texrep.write(os.path.join(out_dir, "changes.diff"), project.diff(original, revised, Path(input_dir)))
         findings = findings + diff_findings
 
+    build_paths = {}
+    for k in ("pdf_path", "log_path", "recorder_path", "dependency_path"):
+        if build.get(k):
+            build_paths[k] = Path(build[k]).relative_to(out_dir).as_posix()
+    staged_unchanged = project.verify_staged(out_dir, staged["inputs"])
+    if not staged_unchanged:
+        build_paths.pop("pdf_path", None)
+    artifact_list = ["result.json", "diagnostics.json", "diagnostics.md",
+                     "label_map.json", "reproduce.md", "reproduce.json"]
+    artifact_list.extend(row["path"] for row in staged["inputs"])
+    artifact_list.extend(build_paths.values())
+    if diff_summary is not None:
+        artifact_list.append("changes.diff")
     manifest, markdown = texrep.build_manifest(
         scan, ref_data, build,
-        sources=[main_path] + included + support, out_dir=out_dir,
+        sources=[main_path] + included + support, out_dir=build.get("work_dir") or out_dir,
         bib_files=bib_files)
+    manifest["project"] = staged
+    manifest["output_relative_paths"] = build_paths
+    manifest["observed_runs"] = build.get("runs", [])
+    manifest["source_bytes_preserved"] = staged_unchanged
+    manifest["toolchain_log_reproducibility"] = (
+        "one observed build; independent repeat and PDF equality not checked by this run")
+    manifest["verified"] = manifest["verified"] and staged_unchanged
+    if build.get("recorder_path"):
+        inp = Path(build["recorder_path"]).read_text(encoding="utf-8", errors="replace").splitlines()
+        manifest["recorder_inputs"] = sorted(set(x[6:] for x in inp if x.startswith("INPUT ")))
     texrep.write(os.path.join(out_dir, "reproduce.md"), markdown)
     _write(out_dir, "reproduce.json", manifest)
 
@@ -371,7 +447,13 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
         reasons.append("检出 %d 处会导致编译失败或成品错误的问题" % errors)
     if not build.get("engine"):
         status = "partial" if status == "success" else status
-        reasons.append("未检测到 TeX 引擎，编译仅做静态推演（evidence=static）")
+        reasons.append("未启用或找不到所需 TeX 引擎；仅作静态推演")
+    elif not build.get("converged") or "pdf_path" not in build_paths:
+        status = "partial"
+        reasons.append(build.get("error") or "没有可核实的收敛 PDF，或源码在编译时发生变化")
+    if staged["skipped"]:
+        status = "partial"
+        reasons.append("有供复编参考的项目文件未能复制，见 project.skipped")
     if warns:
         reasons.append("%d 处警告需人工判断" % warns)
     if diff_summary and diff_summary.get("unannotated"):
@@ -392,6 +474,7 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
             "original": os.path.basename(original) if original else None,
             "revised": os.path.basename(revised) if revised else None,
         },
+        "project": staged,
         "build": {
             "mode": build.get("mode"),
             "engine": (build.get("engine") or {}).get("name"),
@@ -401,6 +484,11 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
             "planned_runs": (build.get("planned") or {}).get("planned_runs"),
             "round_plan": (build.get("planned") or {}).get("steps", []),
             "would_add": build.get("would_add", []),
+            "pdf": build_paths.get("pdf_path"),
+            "log": build_paths.get("log_path"),
+            "recorder": build_paths.get("recorder_path"),
+            "dependency_rules": build_paths.get("dependency_path"),
+            "error": build.get("error"),
         },
         "checks": {"errors": errors, "warns": warns, "notes": notes,
                    "stats": stats},
@@ -409,16 +497,21 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
                  "documentclass": ref_data["documentclass"]},
         "diff": diff_summary,
         "findings": findings,
-        "artifacts": ["result.json", "diagnostics.json", "diagnostics.md",
-                      "label_map.json", "reproduce.md", "reproduce.json"],
+        "artifacts": artifact_list,
         "repro": {"verified": manifest["verified"],
                   "evidence": manifest["evidence"],
                   "path": "reproduce.md",
                   "missing": [m["item"] for m in manifest["missing"]]},
         "uncertainty": _uncertainty(build, diff_summary, ref_data, included),
+        "sources": [{"path": x["input"], "sha256": x["sha256"]} for x in staged["inputs"]],
+        "change_log": [{"action": "staged_project", "path": staged["main"],
+                        "note": "保留可编辑源码的字节及相对目录，没有自动改写科研事实"}] +
+                      ([{"action": "comparison", "path": "changes.diff",
+                         "original": diff_summary["original"], "revised": diff_summary["revised"]}]
+                       if diff_summary is not None else []),
     })
-
-    _write(out_dir, "result.json", result)
+    if build.get("error"):
+        result["uncertainty"].append({"kind": "compile_failure", "note": build["error"]})
     diagnostics = {
         "skill": {"name": NAME, "version": VERSION},
         "main": os.path.basename(main_path),
@@ -433,6 +526,8 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4):
         "refs": ref_data["refs"],
         "hardcoded": ref_data["hardcoded"],
     })
+    project.bind_contract(result, case, overrides or {})
+    _write(out_dir, "result.json", result)
 
     sys.stdout.write(
         "harness: %s case=%s mode=%s errors=%d warns=%d labels=%d\n"
@@ -487,15 +582,27 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="check and build a LaTeX paper")
     parser.add_argument("--input", default="/input")
     parser.add_argument("--out", default="/app/output")
-    parser.add_argument("--engine", default=None,
-                        help="latexmk|pdflatex|xelatex|lualatex")
+    parser.add_argument("--engine", choices=texbuild.ENGINES, default=None)
+    parser.add_argument("--main", help="Exact main path relative to input")
+    parser.add_argument("--original", help="Original TeX for revision review")
+    parser.add_argument("--revised", help="Revised TeX for revision review and default build")
+    parser.add_argument("--case", help="Original case.json when --input points to a work copy")
+    parser.add_argument("--contract-values", help="Case-specific JSON values based on actual artifacts")
+    parser.add_argument("--tectonic-bundle", help="Trusted local bundle for Tectonic (always cached/offline)")
+    parser.add_argument("--static-only", action="store_true")
     parser.add_argument("--require", default="",
                         help="comma list of template fields, e.g. abstract,keywords")
     parser.add_argument("--max-runs", type=int, default=4)
     args = parser.parse_args(argv)
     required = [x.strip() for x in args.require.split(",") if x.strip()]
-    return run(os.path.abspath(args.input), os.path.abspath(args.out),
-               args.engine, required, args.max_runs)
+    if not 1 <= args.max_runs <= 6:
+        parser.error("--max-runs must be in 1..6")
+    custom = _read_json(args.contract_values) if args.contract_values else {}
+    if not isinstance(custom, dict):
+        parser.error("--contract-values must be a JSON object")
+    return run(os.path.abspath(args.input), os.path.abspath(args.out), args.engine, required, args.max_runs,
+               main_name=args.main, original_name=args.original, revised_name=args.revised,
+               case_file=args.case, overrides=custom, bundle=args.tectonic_bundle, static_only=args.static_only)
 
 
 if __name__ == "__main__":

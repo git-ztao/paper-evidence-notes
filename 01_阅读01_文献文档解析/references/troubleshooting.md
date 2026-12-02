@@ -22,7 +22,7 @@
 先看 `document.columns.layout`：
 
 - 报 `single-column` 但其实有两栏：栏间距太窄或跨栏行太多。用
-  `inspect.py --page N` 看 `gutter:` 是否 `none`；如果是，检查该页是否有
+  `inspect_page.py --page N` 看 `gutter:` 是否 `none`；如果是，检查该页是否有
   图注/表格把中间填满了。
 - 报 `two-column` 但其实是单栏：页内有大幅缩进或居中的公式行。同样用 inspect 看
   走廊位置是否落在正文中间。
@@ -35,7 +35,7 @@
 
 ## 表格串行
 
-`inspect.py --page N --tables` 看行列。三种常见情况：
+`inspect_page.py --page N --tables` 看行列。三种常见情况：
 
 1. 列数比人眼多 → 单元格内有较大空白，`tables._near_bands` 的 tol 太小；
 2. 行数比人眼多 → 该表没有整列行标签，退化为按文本行分行；
@@ -55,7 +55,7 @@
 | `span_reslice` | `result.json` 里的段落与 `full_text.md` 对不上 | 有人改过产物；重跑 `extract.py` |
 | `quote_hash` | 引文被改写过 | 同上 |
 | `full_text_sha1` | 全文被编辑过 | 同上 |
-| `page_membership` | 某段在声明的页上找不到 | 多半是串栏或页序错；`inspect.py` 定位 |
+| `page_membership` | 某段在声明的页上找不到 | 多半是串栏或页序错；`inspect_page.py` 定位 |
 | `unreadable_declared` | 有空页但结果没声明 | 重跑；若仍如此是 bug，报给维护者 |
 
 ## 性能

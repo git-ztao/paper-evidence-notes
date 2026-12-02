@@ -25,7 +25,7 @@ pdfminer / OCR。
 ```bash
 python scripts/extract.py --input paper.pdf --out out   # 解析
 python scripts/verify.py  --input paper.pdf --out out   # 复核证据链
-python scripts/inspect.py --input paper.pdf --page 7 --tables   # 单页排查
+python scripts/inspect_page.py --input paper.pdf --page 7 --tables   # 单页排查
 ```
 
 产物三件：`out/result.json`（结构化结果）、`out/full_text.md`（按阅读顺序全文，
@@ -39,40 +39,29 @@ python scripts/inspect.py --input paper.pdf --page 7 --tables   # 单页排查
 2. **支持空口令加密**：出版社 PDF 常用"权限加密"（用户口令为空），普通提取器
    遇到就返回空文本。本技能实现标准安全处理器，RC4 / AES-128 / AES-256（V5/R5、
    R6）都能解，`算力布局.pdf`（V5/R5）实测 30 页 22.8k 字符正常读出。
-3. **表格按空白走廊重建**：单元格是逐格绘制的，按行拼接必然串格。这里用列带 ×
-   行标签中点还原网格，宁可留空也不搬邻格的数字。
-4. **证据链可自动验证**：`verify.py` 重读原文、重切跨度、比对 SHA-1，并检查
-   每块确实出现在它声明的页上。改一个字符就会 FAIL。
+3. **先找闭合矢量网格，再找空白走廊**：有矢量边线的表按物理边界分配文字，
+   给单元格保留纵跨、横跨和原始文本。无框表由空白走廊产生候选，需回看原页。
+4. **证据链可重放**：`verify.py` 核对源文件 SHA-256，重读源文件并比较全文、
+   逐块账本与表格单元格。只改 JSON 内的表格数值也会触发失败。
 5. **状态是算出来的**：`success/partial/error` 由覆盖率与自检推出，
    `unreadable_pages`、`removed_margins`、`uncertainty` 都是必填项。
 
 ## 验证情况
 
-```
-tests/selftest.py      18/18 passed   双栏阅读顺序、页眉剔除、不串栏、可复现
-tests/negative_test.py 16/16 passed   坏文件不崩、篡改必被抓、缺产物如实报错
-scripts/audit.py       PASS           50 文件上限、UTF-8、可编译、无本地路径/密钥
-```
+版本 1.1.0 在另行制作的双栏 PDF 上实测了通栏标题、两级表头、纵向合并格、表格的位置
+和网格回放。另在有文本的 13 页中文 PDF 和一份 30 页 AES-256 PDF 上实际跑解析与
+复核（后者第 29 页无可用文本，标为部分完成）。这些不是正式案例或平台评分。
+包内 [最小样例](references/example.md) 可由 `examples/make_sample.py` 生成。
+`document.text_ratio` 是基于提取器能读出的字符数的警报，不能证明视觉和文字均准确。
 
-真实材料实测（`verify.py` 全部 PASS）：
-
-| 文件 | 页数 | 字符 | 区块 | 结构 | 备注 |
-|-|-|-|-|-|-|
-| YOLOv8 以来的 YOLO 算法演进.pdf | 13 | 13.0k | 142 | 17 节 / 4 题注 / 3 表 / 9 条文献 | 单栏，含上标引用 |
-| 算力布局.pdf | 30 | 22.8k | 354 | 25 节 / 10 题注 / 25 条文献 | AES-256 加密 |
-| 数维杯C题英文题面-镜像.pdf | 7 | 21.2k | 62 | 9 节 / 6 题注 | 英文单栏 |
-
-同一文件两次运行：`full_text.md` 逐字节相同，`result.json` 完全相等。
-
-**提得全的量化证据**：`document.text_ratio` 是"成文非空白字符 ÷ 原文字形字符"，
-三份真实文件分别为 1.013 / 1.003 / 1.000（>1 的部分是表格 Markdown 分隔符），
-即除被剔除的页眉页脚外，原文一个字符都没丢。
+维护参考：[Docling 的 PDF Skill](https://github.com/docling-project/docling/blob/main/docling/.agents/skills/docling/references/python-sdk.md) 区分原文字层和结构推断；
+[pdfplumber 的表格设计](https://github.com/jsvine/pdfplumber/blob/stable/README.md#extracting-tables) 提供线段、交点和最小单元格的思路；
+[PyMuPDF 的表格 API](https://github.com/pymupdf/PyMuPDF/blob/main/docs/page.rst) 启发单元格边界与文字阵列分离。实现独立编写，运行不依赖上述三个项目。
 
 ## 已知边界
 
 - **扫描件**：无文本层，不做 OCR；如实报告页码，转人工。
-- **表格**：跨行跨列合并只能部分还原；行边界处的文字可能落到相邻行，
-  `confidence=medium` 时需 `inspect.py --tables` 复核。
+- **表格**：无边框、复杂嵌套、跨页和图片表格还需人工确认。合并格以可观察的内部边线为依据，候选可用 `inspect_page.py --tables` 排查。
 - **公式**：按结构元素保留（上下标、希腊字母靠字体映射），不解析语义。
 - **需要口令的加密**：明确报告 `user password required`，不做破解。
 

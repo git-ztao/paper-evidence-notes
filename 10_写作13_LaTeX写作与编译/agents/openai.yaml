@@ -17,8 +17,6 @@ commands:
     run: python scripts/texcheck.py {tex}
   - name: build
     run: python scripts/harness_entry.py --input {input} --out {out} --engine {engine}
-  - name: audit
-    run: python scripts/audit.py --package .
 artifacts:
   - out/result.json
   - out/diagnostics.json

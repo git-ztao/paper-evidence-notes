@@ -78,5 +78,5 @@ CJK 之间不加空格。
 ## 7. 可复现
 
 所有阈值是常量、无随机数、无时间戳。同一文件两次运行，`full_text.md` 逐字节
-相同，`result.json` 完全相等（`tests/selftest.py` 会断言这一点）。若你需要
+相同，`result.json` 完全相等（可用 `examples/demo.pdf` 连跑两次自行核对）。若你需要
 在结果里加时间，请加在 `meta` 之外的地方，否则会破坏这条性质。

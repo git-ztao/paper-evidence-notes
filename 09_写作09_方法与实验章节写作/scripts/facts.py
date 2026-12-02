@@ -12,21 +12,23 @@ Markdown notes, and free text lines of the form `key = value unit`.
 
 import argparse
 import csv
+import hashlib
 import io
 import json
+import math
 import os
 import re
 import sys
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
-NUM = re.compile(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
-UNIT = (r"%|ms|us|ns|s|min|h|GB|MB|KB|fps|FPS|GFLOPs|FLOPs|M|K|B|"
-        r"mg/kg|mg/mL|g/L|mol/L|mM|µM|uM|℃|°C|px|mm|cm|m|kg|g|倍|×")
+NUM = re.compile(r"[-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?")
+UNIT = (r"mg/kg|mg/mL|mol/L|g/L|GFLOPs|FLOPs|min|ms|us|ns|GB|MB|KB|fps|FPS|"
+        r"mM|µM|uM|℃|°C|px|mm|cm|kg|%|M|K|B|s|h|m|g|倍|×")
 KV_LINE = re.compile(r"^\s*[-*]?\s*([A-Za-z_][\w .\-]{1,40}?)\s*[:=]\s*(.+?)\s*$")
 BRANCH = re.compile(r"^(\s*)([A-Za-z_][\w .\-]{1,40}?)\s*:\s*$")
-KV_TOKEN = re.compile(r"\b([A-Za-z_][\w.\-]{1,30})\s*[=:]\s*"
-                      r"([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*(%s)?\b" % UNIT)
+KV_TOKEN = re.compile(r"\b([A-Za-z_][\w.\-]{0,30})\s*[=:]\s*("
+                      + NUM.pattern + r")(?![\w.])(?:[ \t]*(%s)(?![A-Za-z]))?" % UNIT)
 MARKED = re.compile(r"(作者确认|已确认|confirmed by author|author-confirmed)", re.I)
 
 KEYWORDS = {
@@ -45,6 +47,12 @@ KEYWORDS = {
 
 
 def classify(key):
+    if re.search(r"(^|\.)dataset\.(?:version|name)$", key, re.I):
+        return "dataset"
+    if re.search(r"(?:^|\.)split\.", key, re.I):
+        return "split"
+    if re.search(r"(?:^|\.)command$", key, re.I):
+        return "command"
     for label, pattern in KEYWORDS.items():
         if pattern.search(key):
             return label
@@ -58,15 +66,17 @@ def norm_key(key):
 def split_value(raw):
     """Separate a numeric value from its unit, keeping the rest as text."""
     raw = raw.strip().strip('"').strip("'")
-    m = re.match(r"^([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*(%s)?\s*(.*)$" % UNIT,
-                 raw)
+    if re.match(r"^v?\d+(?:\.\d+){2,}(?:\b|[-+])|^\d{4}-\d{2}(?:-\d{2})?\b", raw):
+        return None, "", raw
+    m = re.match(r"^(" + NUM.pattern + r")(?![\w.])(?:[ \t]*(%s)(?![A-Za-z0-9]))?\s*(.*)$" % UNIT, raw)
     if not m:
         return None, "", raw
     rest = (m.group(3) or "").strip(" ,，;；")
-    return float(m.group(1)), (m.group(2) or "").strip(), rest
+    value = float(m.group(1))
+    return (value, (m.group(2) or "").strip(), rest) if math.isfinite(value) else (None, "", raw)
 
 
-def add(facts, key, raw, source, line, quote):
+def add(facts, key, raw, source, line, quote, **locator):
     key = key.strip()
     if not key:
         return
@@ -75,7 +85,7 @@ def add(facts, key, raw, source, line, quote):
     facts.append({
         "key": key, "key_norm": norm_key(key), "category": classify(key),
         "raw": raw.strip(), "value": value, "unit": unit, "text": rest,
-        "source": {"file": source, "line": line}, "quote": quote.strip()[:240],
+        "source": {"file": source, "line": line, **locator}, "quote": quote.strip()[:240],
         "status": status,
     })
 
@@ -89,41 +99,44 @@ def read_yaml_like(path, rel, facts):
             branch = BRANCH.match(line.rstrip())
             if branch:
                 indent = len(branch.group(1))
-                depth = indent // 2
-                prefix = prefix[:depth]
-                prefix.append(branch.group(2).strip())
+                prefix[:] = [(i, k) for i, k in prefix if i < indent]
+                prefix.append((indent, branch.group(2).strip()))
                 continue
             m = KV_LINE.match(line)
             if not m:
                 continue
             indent = len(line) - len(line.lstrip())
-            depth = indent // 2
-            prefix = prefix[:depth]
+            prefix[:] = [(i, k) for i, k in prefix if i < indent]
             key = m.group(1).strip()
             value = m.group(2).strip()
             if value in ("", "|", ">"):
-                prefix.append(key)
                 continue
-            add(facts, ".".join(prefix + [key]), value, rel, no, line)
+            add(facts, ".".join([k for _, k in prefix] + [key]), value, rel, no, line)
 
 
 def read_json_file(path, rel, facts):
-    try:
-        with io.open(path, encoding="utf-8-sig") as fh:
-            data = json.load(fh)
-    except Exception:                                  # noqa: BLE001
-        return
+    def pairs(items):
+        out = {}
+        for k, v in items:
+            if k in out:
+                raise ValueError("duplicate JSON key")
+            out[k] = v
+        return out
+
+    with io.open(path, encoding="utf-8-sig") as fh:
+        data = json.load(fh, object_pairs_hook=pairs)
 
     def walk(node, trail):
+        pointer = "".join("/" + k.replace("~", "~0").replace("/", "~1") for k in trail)
         if isinstance(node, dict):
             for k, v in node.items():
                 walk(v, trail + [str(k)])
-        elif isinstance(node, list) and all(isinstance(x, (int, float, str))
-                                            for x in node):
-            add(facts, ".".join(trail), ", ".join(str(x) for x in node),
-                rel, 0, json.dumps(node, ensure_ascii=False))
-        elif trail:
-            add(facts, ".".join(trail), str(node), rel, 0, str(node))
+        elif isinstance(node, list):
+            for n, v in enumerate(node):
+                walk(v, trail + [str(n)])
+        elif trail and node is not None:
+            original = node if isinstance(node, str) else json.dumps(node, ensure_ascii=False)
+            add(facts, ".".join(trail), original, rel, 0, original, pointer=pointer)
 
     walk(data, [])
 
@@ -133,7 +146,10 @@ def read_csv_file(path, rel, facts):
         sample = fh.read(2048)
         fh.seek(0)
         delim = "\t" if sample.count("\t") > sample.count(",") else ","
-        for no, row in enumerate(csv.DictReader(fh, delimiter=delim), 2):
+        reader = csv.DictReader(fh, delimiter=delim)
+        _ = reader.fieldnames
+        for row in reader:
+            no = reader.line_num
             cells = {k: (v or "").strip() for k, v in row.items() if k}
             if not cells:
                 continue
@@ -141,12 +157,15 @@ def read_csv_file(path, rel, facts):
             value = cells.get("value") or cells.get("取值") or cells.get("值")
             unit = cells.get("unit") or cells.get("单位") or ""
             if name and value is not None:
-                add(facts, name, (value + " " + unit).strip(), rel, no,
-                    ", ".join("%s=%s" % (k, v) for k, v in cells.items()))
+                scope = cells.get("run") or cells.get("phase") or cells.get("split") or ""
+                key = name + ("." + scope if scope else "")
+                add(facts, key, (value + " " + unit).strip(), rel, no,
+                    ", ".join("%s=%s" % (k, v) for k, v in cells.items()), column="value")
             else:
                 for k, v in cells.items():
-                    add(facts, k, v, rel, no,
-                        ", ".join("%s=%s" % (kk, vv) for kk, vv in cells.items()))
+                    if v:
+                        add(facts, k, v, rel, no,
+                            ", ".join("%s=%s" % (kk, vv) for kk, vv in cells.items()), column=k)
 
 
 def read_text_file(path, rel, facts):
@@ -167,23 +186,27 @@ READERS = {
     ".csv": read_csv_file, ".tsv": read_csv_file, ".log": read_text_file,
     ".md": read_text_file, ".markdown": read_text_file, ".txt": read_text_file,
     ".ini": read_text_file, ".cfg": read_text_file, ".toml": read_text_file,
+    ".py": read_text_file, ".r": read_text_file, ".m": read_text_file,
+    ".sh": read_text_file, ".jl": read_text_file, ".sql": read_text_file,
 }
 
 
-def collect(paths):
+def collect(paths, root=None):
     facts = []
     meta = []
     for path in paths:
-        rel = os.path.basename(path)
+        rel = os.path.relpath(path, root).replace(os.sep, "/") if root else os.path.basename(path)
         ext = os.path.splitext(path)[1].lower()
         reader = READERS.get(ext)
-        entry = {"file": rel, "path": path, "kind": ext.lstrip(".")}
+        entry = {"file": rel, "path": str(path), "kind": ext.lstrip(".")}
         if reader is None:
             entry["error"] = "unsupported input: %s" % ext
             meta.append(entry)
             continue
         before = len(facts)
         try:
+            with open(path, "rb") as stream:
+                entry["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest() if hasattr(hashlib,"file_digest") else hashlib.sha256(stream.read()).hexdigest()
             reader(path, rel, facts)
         except Exception as exc:                       # noqa: BLE001
             entry["error"] = "%s: %s" % (type(exc).__name__, exc)

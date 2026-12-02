@@ -24,7 +24,7 @@
 | 方法名 | 一致双分配 | p7, 表 1 |
 | 报告指标 | AP +1.7 | p7, 表 1 |
 
-要点：`tables[].confidence != "high"` 时，抽完必须 `inspect.py` 复核；
+要点：`tables[].confidence != "high"` 时，抽完必须 `inspect_page.py` 复核；
 数值保留原样的有效数字与单位，不要四舍五入；单位缺失就写"单位未标注"。
 
 ## 3. 核验（某说法是否成立）
@@ -43,7 +43,7 @@
 
 | 陷阱 | 症状 | 处置 |
 |-|-|-|
-| 串栏 | 一句话从中间跳到另一个主题 | 看 `columns.layout`，必要时 `inspect.py --page` |
+| 串栏 | 一句话从中间跳到另一个主题 | 看 `columns.layout`，必要时 `inspect_page.py --page` |
 | 页眉混入 | 每页重复的一行出现在正文里 | 查 `removed_margins` 是否漏了该页 |
 | 表格串行 | 数值与行标签错位 | `confidence=medium`，逐格复核 |
 | 摘要当结论 | 引用了摘要的表述 | 结论优先引正文最后一节 |

@@ -3,7 +3,7 @@
 判断一份 `.tex` 能不能编译、错在哪一行、改稿改对没有、别人能否复现——
 并且**在没有装 TeX 的机器上也能给出其中大部分答案**。
 
-适配 2026 玻尔高校挑战赛 · 郑大分站赛第一期「写作13｜LaTeX 写作与编译」。
+版本 1.1.0。匹配附件第 10 题「写作13｜LaTeX 写作与编译」(`product-arena-07-865de7e4`)。
 
 ## 它解决什么
 
@@ -31,7 +31,7 @@ l.118 ...度提升了 30^ 个百分点
 
 ## 快速开始
 
-标准库即可，无需联网、无需 API key、无需 TeX。
+Python 3.9+ 标准库支持静态检查；实际编译需本地可用 TeX。Tectonic 在运行中仅使用缓存或指定的本地 bundle。
 
 ```bash
 python scripts/harness_entry.py --input ./paper --out ./out
@@ -46,17 +46,20 @@ cat out/reproduce.md
 python scripts/texcheck.py paper.tex
 ```
 
-## 验证情况
+## 编译和修改闭环
 
-```
-tests/selftest.py      121/121 passed
-tests/negative_test.py  29/29  passed
-scripts/audit.py        PASS
-```
+按实际任务在工作副本修稿，用 `--main` 锁定入口，保留各文件原相对路径。新版在独立的构建目录运行，为直接 TeX 引擎按真实中间文件选择 BibTeX/Biber，记录调用与各轮内容指纹。只有当真实引擎通过、产物存在、日志不要求重跑且源文件没有变化，才正式列出 PDF。首次构建可验证，不能据此宣称另一系统会生成字节完全相同的 PDF。
 
-自测里最重要的一项：用 `tests/fixtures/fake_engine.py` **真实驱动编译路径**，
-断言"日志里 3 条错误必须全部报出、不能只报第一条"，并断言命令里带
-`-no-shell-escape` 且不带 `-halt-on-error`。没有这一步，"能编译"就只是一句声明。
+[构建验证、命令和 GitHub 同类 Skill](references/build-verification.md) 记录了运行边界、案例字段接入和借鉴点。
+
+包内 `examples/` 四组示例，每条命令都对应下面这四行输出：
+
+```bash
+python scripts/harness_entry.py --input examples/ok       --out out-ok       --static-only
+python scripts/harness_entry.py --input examples/bad      --out out-bad      --static-only
+python scripts/harness_entry.py --input examples/revision --out out-revision --static-only
+python scripts/harness_entry.py --input examples/split    --out out-split    --static-only
+```
 
 ## 能力边界（写清楚，不含糊）
 

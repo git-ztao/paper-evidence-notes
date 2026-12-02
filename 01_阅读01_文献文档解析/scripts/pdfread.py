@@ -506,6 +506,7 @@ class Page(object):
         self.height = height
         self.rotate = rotate
         self.runs = []
+        self.rules = []
         self.raw_ops = 0
         self.notes = []
 
@@ -702,6 +703,7 @@ class PDFDocument(object):
             if collected:
                 self.notes.append("page tree unusable; pages ordered by object number")
 
+        self.pages_available = len(collected)
         for idx, (node, inh) in enumerate(collected[:max_pages], 1):
             box = self.resolve(inh.get("MediaBox") or node.get("MediaBox")) or [0, 0, 612, 792]
             try:
@@ -768,6 +770,9 @@ class _Interpreter(object):
         self.tl = 0.0
         self.rise = 0.0
         self.ops = 0
+        self.rule_path = []
+        self.rule_current = None
+        self.rule_start = None
 
     def run(self, data):
         lex = Lexer(data)
@@ -820,6 +825,28 @@ class _Interpreter(object):
                      self.tw, self.tz, self.tl, self.rise) = self.stack.pop()
             elif op == "cm" and len(args) == 6:
                 self.ctm = _mul([float(a) for a in args], self.ctm)
+            elif op == "m" and len(args) == 2:
+                self.rule_start = self.rule_current = self._rule_point(args)
+            elif op == "l" and len(args) == 2:
+                self._rule_to(self._rule_point(args))
+            elif op == "re" and len(args) == 4:
+                x, y, w, h = (float(v) for v in args)
+                self.rule_start = self.rule_current = self._rule_point((x, y))
+                for target in ((x + w, y), (x + w, y + h), (x, y + h), (x, y)):
+                    self._rule_to(self._rule_point(target))
+            elif op == "h":
+                if self.rule_start is not None:
+                    self._rule_to(self.rule_start)
+            elif op in ("c", "v", "y"):
+                self.rule_current = self._rule_point(args[-2:]) if len(args) >= 2 else None
+            elif op in ("S", "s", "b", "B", "b*", "B*", "f", "F", "f*", "n"):
+                if op in ("s", "b", "b*") and self.rule_start is not None:
+                    self._rule_to(self.rule_start)
+                if op in ("S", "s", "b", "B", "b*", "B*"):
+                    available = max(0, 1801 - len(self.page.rules))
+                    self.page.rules.extend(self.rule_path[:available])
+                self.rule_path = []
+                self.rule_start = self.rule_current = None
             elif op == "BT":
                 self.tm = [1, 0, 0, 1, 0, 0]
                 self.tlm = [1, 0, 0, 1, 0, 0]
@@ -866,6 +893,20 @@ class _Interpreter(object):
                 pass
         except Exception:                              # noqa: BLE001
             return
+
+    def _rule_point(self, values):
+        x, y = (float(v) for v in values)
+        a, b, c, d, e, f = self.ctm
+        return a * x + c * y + e, b * x + d * y + f
+
+    def _rule_to(self, target):
+        current = self.rule_current
+        self.rule_current = target
+        if current is None or len(self.rule_path) >= 1801:
+            return
+        dx, dy = abs(target[0]-current[0]), abs(target[1]-current[1])
+        if max(dx, dy) >= 4.0 and min(dx, dy) <= 0.5:
+            self.rule_path.append((*current, *target))
 
     def _td(self, tx, ty):
         self.tlm = _mul([1, 0, 0, 1, tx, ty], self.tlm)

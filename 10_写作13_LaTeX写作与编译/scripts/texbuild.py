@@ -28,12 +28,18 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 ERROR = "error"
 WARN = "warn"
 NOTE = "note"
 
-ENGINES = ("latexmk", "pdflatex", "xelatex", "lualatex")
+ENGINES = ("pdflatex", "xelatex", "lualatex", "latexmk", "tectonic")
+NEEDS_RERUN = re.compile(r"There were undefined (?:references|citations)|"
+                         r"(?:Citation|Reference).{0,100}undefined|"
+                         r"Rerun to get|Label\(s\) may have changed|Please \(re\)run (?:Biber|BibTeX)|"
+                         r"There were multiply-defined labels", re.I | re.S)
 
 # Symptom -> (root cause, fix). The left column is the string TeX prints; the
 # right column is what the author has to change. This table is the difference
@@ -147,7 +153,7 @@ def _conventional_paths():
     guesses = []
     if os.name == "nt":
         drive = os.environ.get("SystemDrive", "C:")
-        for year in ("2025", "2024", "2023", "2022"):
+        for year in ("2026", "2025", "2024", "2023", "2022"):
             for flavour in ("texlive", "TeXLive"):
                 guesses.append(os.path.join(drive + os.sep, flavour, year,
                                             "bin", "windows"))
@@ -155,16 +161,18 @@ def _conventional_paths():
         if local:
             guesses.append(os.path.join(local, "Programs", "MiKTeX", "miktex",
                                         "bin", "x64"))
-    guesses.extend(["/usr/local/texlive/2024/bin/x86_64-linux",
+    guesses.extend(["/usr/local/texlive/2026/bin/x86_64-linux",
+                    "/usr/local/texlive/2025/bin/x86_64-linux",
+                    "/usr/local/texlive/2024/bin/x86_64-linux",
                     "/usr/local/texlive/2023/bin/x86_64-linux",
                     "/Library/TeX/texbin"])
     return [g for g in guesses if os.path.isdir(g)]
 
 
-def detect_engines():
+def detect_engines(only=None):
     found = []
     search = [None] + _conventional_paths()
-    for name in ENGINES:
+    for name in ((only,) if only else ENGINES):
         path = shutil.which(name)
         if not path:
             for directory in search[1:]:
@@ -180,7 +188,7 @@ def detect_engines():
         version = ""
         try:
             out = subprocess.run([path, "--version"], capture_output=True,
-                                 timeout=20, text=True,
+                                 timeout=5, text=True,
                                  errors="replace")
             first = (out.stdout or out.stderr or "").strip().splitlines()
             version = first[0] if first else ""
@@ -335,7 +343,7 @@ def aux_fingerprint(aux_path):
     return hashlib.sha256(data).hexdigest()[:16]
 
 
-def run_live(tex_path, engine, out_dir, max_runs=4, timeout=180):
+def run_live(tex_path, engine, out_dir, max_runs=4, timeout=120, *, driver=None, bundle=None):
     """Run the engine up to `max_runs` times, stopping when .aux stops changing.
 
     `engine["prefix"]` is prepended to the argument list. Real installations
@@ -346,50 +354,119 @@ def run_live(tex_path, engine, out_dir, max_runs=4, timeout=180):
     compile path is indistinguishable from one that does not work.
     """
     tex_path = os.path.abspath(tex_path)
-    work = os.path.abspath(out_dir)
-    if not os.path.isdir(work):
-        os.makedirs(work)
+    os.makedirs(out_dir, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="build-", dir=os.path.abspath(out_dir))
     base = os.path.splitext(os.path.basename(tex_path))[0]
-    aux = os.path.join(work, base + ".aux")
-    cmd = ([engine["path"]] + list(engine.get("prefix") or [])
-           + ["-interaction=nonstopmode", "-file-line-error",
-              "-no-shell-escape", "-output-directory", work,
-              os.path.basename(tex_path)])
+    name = engine["name"]
+    executable = [engine["path"]] + list(engine.get("prefix") or [])
+    opts = ["-interaction=nonstopmode", "-file-line-error", "-no-shell-escape", "-recorder"]
+    input_name = "./" + os.path.basename(tex_path)
+    if name == "latexmk":
+        cmd = executable + ["-norc", "-pdf"] + opts + ["-outdir=" + work, input_name]
+    elif name == "tectonic":
+        # The default bundle cache is offline. A supplied local bundle also works.
+        cmd = executable + ["--untrusted", "--only-cached", "--keep-logs",
+                            "--keep-intermediates", "--makefile-rules",
+                            str(Path(work) / (base + ".deps.mk")), "--outdir", work]
+        if bundle:
+            cmd += ["--bundle", str(bundle)]
+        cmd += [input_name]
+    else:
+        cmd = executable + opts + ["-output-directory=" + work, input_name]
     runs = []
     previous = None
     converged = False
-    for index in range(1, max_runs + 1):
-        try:
-            proc = subprocess.run(cmd, cwd=os.path.dirname(tex_path),
-                                  capture_output=True, timeout=timeout,
-                                  text=True, errors="replace")
-            code = proc.returncode
-            out = (proc.stdout or "") + (proc.stderr or "")
-        except subprocess.TimeoutExpired:
-            runs.append({"run": index, "exit": "timeout", "cmd": " ".join(cmd)})
-            break
-        except OSError as exc:
-            return {"mode": "live", "engine": engine, "runs": runs,
-                    "error": "无法启动 %s：%s" % (engine["name"], exc),
-                    "converged": False}
-        fingerprint = aux_fingerprint(aux)
-        runs.append({"run": index, "exit": code, "aux": fingerprint,
-                     "cmd": " ".join(cmd), "stdout_tail": out[-1200:]})
-        if code != 0 and index == 1:
-            # a hard failure at run 1 will not be fixed by running again
-            break
-        if fingerprint is not None and fingerprint == previous:
-            converged = True
-            break
-        previous = fingerprint
+    error = None
     log_path = os.path.join(work, base + ".log")
     log_text = ""
-    if os.path.exists(log_path):
-        with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
-            log_text = fh.read()
-    return {"mode": "live", "engine": engine, "runs": runs,
-            "converged": converged, "log": log_text,
-            "parsed": parse_log(log_text, os.path.basename(tex_path))}
+    tool_output = ""
+    bib_seen = None
+    pdf = Path(work) / (base + ".pdf")
+    env = os.environ.copy()
+    env.update({"openin_any": "p", "openout_any": "p"})
+    for k in ("LATEXMKRC", "TECTONIC_UNTRUSTED_MODE"):
+        env.pop(k, None)
+
+    def call(argv, cwd, kind):
+        try:
+            proc = subprocess.run(argv, cwd=cwd, capture_output=True, timeout=timeout,
+                                  text=True, errors="replace", env=env)
+            code, output = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+        except subprocess.TimeoutExpired:
+            code, output = "timeout", "Compile process exceeded its time limit"
+        except OSError as exc:
+            code, output = "failed_to_start", str(exc)
+        runs.append({"run": len(runs) + 1, "tool": kind, "exit": code,
+                     "argv": argv, "cwd": cwd, "cmd": " ".join(argv), "stdout_tail": output[-6000:]})
+        return code, output
+
+    def read(path):
+        try:
+            return Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    for _ in range(1 if name in ("latexmk", "tectonic") else max_runs):
+        code, tool_output = call(cmd, os.path.dirname(tex_path), name)
+        log_text = read(log_path)
+        parsed = parse_log(log_text or tool_output, os.path.basename(tex_path))
+        if code != 0 or parsed["errors"]:
+            error = f"{name} returned {code}" if code != 0 else f"{name} logged errors"
+            break
+        fingerprints = {}
+        bib_parts = []
+        for ext in (".aux", ".toc", ".lof", ".lot", ".out", ".bbl", ".bcf"):
+            for path in sorted(Path(work).rglob("*" + ext)):
+                value = aux_fingerprint(path)
+                if value:
+                    fingerprints[path.relative_to(work).as_posix()] = value
+                if ext == ".aux":
+                    bib_parts.extend(re.findall(r"\\(?:bibdata|bibstyle|citation)\{[^}]*\}", read(path)))
+        runs[-1]["aux"] = fingerprints.get(base + ".aux")
+        runs[-1]["state"] = fingerprints
+        bcf = Path(work) / (base + ".bcf")
+        bib = ("biber", aux_fingerprint(bcf)) if bcf.is_file() else (
+            ("bibtex", hashlib.sha256("\n".join(sorted(bib_parts)).encode()).hexdigest())
+            if any(x.startswith("\\bibdata") for x in bib_parts) else None)
+        if name not in ("latexmk", "tectonic") and bib and bib != bib_seen:
+            tool = driver if driver in ("bibtex", "biber") else bib[0]
+            bin_path = shutil.which(tool) or shutil.which(tool, path=os.path.dirname(engine["path"]))
+            if not bin_path:
+                error = f"required bibliography tool unavailable: {tool}"
+                break
+            # Relative resolution to main directory, plus controlled aux output path.
+            env["BIBINPUTS"] = os.path.dirname(tex_path) + os.pathsep
+            env["BSTINPUTS"] = os.path.dirname(tex_path) + os.pathsep
+            bcode, bout = call([bin_path, "./" + base], work, tool)
+            if bcode != 0 or not (Path(work) / (base + ".bbl")).is_file():
+                error = f"{tool} did not create a usable .bbl (exit {bcode})"
+                tool_output += "\n" + bout
+                break
+            bib_seen = bib
+            previous = None
+            continue
+        if name == "tectonic" and bcf.is_file() and not (Path(work) / (base + ".bbl")).is_file():
+            error = "Tectonic run did not resolve biblatex/biber; select an explicit TeX Live engine with biber"
+            break
+        try:
+            with pdf.open("rb") as handle:
+                pdf_ok = handle.read(5) == b"%PDF-"
+        except OSError:
+            pdf_ok = False
+        rerun = bool(NEEDS_RERUN.search(log_text or tool_output))
+        if pdf_ok and log_text and not rerun and (name in ("latexmk", "tectonic") or fingerprints == previous):
+            converged = True
+            break
+        previous = fingerprints
+    if not converged and not error:
+        error = "No convergence or clean PDF within the run budget"
+    return {"mode": "live", "engine": engine, "runs": runs, "work_dir": work,
+            "converged": converged, "log": log_text, "error": error,
+            "log_path": log_path if Path(log_path).is_file() else None,
+            "pdf_path": str(pdf) if converged else None,
+            "recorder_path": str(Path(work) / (base + ".fls")) if (Path(work) / (base + ".fls")).is_file() else None,
+            "dependency_path": str(Path(work) / (base + ".deps.mk")) if (Path(work) / (base + ".deps.mk")).is_file() else None,
+            "parsed": parse_log(log_text or tool_output, os.path.basename(tex_path))}
 
 
 def run_static(scan, ref_info):

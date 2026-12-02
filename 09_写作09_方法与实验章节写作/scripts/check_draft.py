@@ -105,6 +105,7 @@ def check(draft_path, facts_payload):
         in_limits = any(k in section for k in ("限制", "局限", "limitation"))
         cleaned = CITE.sub(" ", line)
         cleaned = REF.sub(" ", cleaned)
+        cleaned = re.sub(r"\bv?\d+(?:\.\d+){2,}\b", " ", cleaned)
         cleaned = YEAR.sub(" ", cleaned)
         for num in numbers_in(cleaned):
             checked += 1

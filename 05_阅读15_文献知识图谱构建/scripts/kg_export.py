@@ -36,12 +36,12 @@ def to_graphml(data):
         ev = node["evidence"][0] if node["evidence"] else {}
         label = "%s (%s)" % (node["name"], node["type"])
         out.append('    <node id="%s"><data key="type">%s</data>'
-                   '<data key="evidence">%s p%s</data></node>'
+                   '<data key="evidence">%s</data></node>'
                    % (node["id"], escape(node["type"]),
-                      escape(ev.get("doc", "")), ev.get("page", "")))
+                      escape(mt.evidence_location(ev))))
         out[-1] = out[-1].replace("<node id=\"%s\">" % node["id"],
                                   "<node id=\"%s\">" % escape(node["id"]), 1)
-        out[-1] = out[-1].replace("</node>", "</node><!-- %s -->" % escape(label))
+        out[-1] = out[-1].replace("</node>", "</node><!-- %s -->" % escape(label.replace("--", " — ")))
     for edge in data["edges"]:
         quote = edge["evidence"][0]["quote"][:160] if edge["evidence"] else ""
         out.append('    <edge id="%s" source="%s" target="%s">'
@@ -61,16 +61,16 @@ def to_markdown(data):
              "## 节点", "", "| id | 名称 | 类型 | 置信度 | 证据 |", "|-|-|-|-|-|"]
     for node in data["nodes"]:
         ev = node["evidence"][0] if node["evidence"] else {}
-        lines.append("| %s | %s | %s | %s | %s p%s |"
+        lines.append("| %s | %s | %s | %s | %s |"
                      % (node["id"], node["name"], node["type"],
-                        node["confidence"], ev.get("doc", "—"), ev.get("page", "—")))
+                        node["confidence"], mt.evidence_location(ev)))
     lines += ["", "## 关系", "",
               "| id | 主体 | 关系 | 客体 | 强度 | 证据 |", "|-|-|-|-|-|-|"]
     for edge in data["edges"]:
         ev = edge["evidence"][0] if edge["evidence"] else {}
-        lines.append("| %s | %s | %s | %s | %s | %s p%s |"
+        lines.append("| %s | %s | %s | %s | %s | %s |"
                      % (edge["id"], edge["src_name"], edge["type"], edge["dst_name"],
-                        edge["strength"], ev.get("doc", "—"), ev.get("page", "—")))
+                        edge["strength"], mt.evidence_location(ev)))
         if ev.get("quote"):
             lines.append("|  |  |  “%s” |  |  |  |" % ev["quote"][:150])
     if data.get("alias_merges"):
@@ -82,9 +82,11 @@ def to_markdown(data):
         lines += ["", "## 待人工确认的别名（未合并）", "",
                   "| A | B | 原因 | 位置 |", "|-|-|-|-|"]
         for cand in data["alias_candidates"][:20]:
-            lines.append("| %s | %s | %s | %s p%s |"
+            location = " / ".join(mt.evidence_location(x) for x in cand.get("evidence", [])) \
+                if isinstance(cand.get("evidence"), list) else mt.evidence_location(cand)
+            lines.append("| %s | %s | %s | %s |"
                          % (cand["a"], cand["b"], cand["reason"],
-                            cand["doc"], cand["page"]))
+                            location))
     return "\n".join(lines) + "\n"
 
 
@@ -93,16 +95,15 @@ def to_html(data):
     for edge in data["edges"]:
         ev = edge["evidence"][0] if edge["evidence"] else {}
         rows.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
-                    "<td class='q'>%s<small>%s p%s</small></td></tr>"
+                    "<td class='q'>%s<small>%s</small></td></tr>"
                     % (escape(edge["src_name"]), escape(edge["type"]),
                        escape(edge["dst_name"]), escape(edge["strength"]),
                        escape((ev.get("quote") or "")[:180]),
-                       escape(ev.get("doc", "")), ev.get("page", "")))
+                       escape(mt.evidence_location(ev))))
     nodes = "".join("<li><b>%s</b> <span class='t'>%s</span> "
-                    "<small>%s p%s</small></li>"
+                    "<small>%s</small></li>"
                     % (escape(n["name"]), escape(n["type"]),
-                       escape((n["evidence"][0]["doc"] if n["evidence"] else "")),
-                       (n["evidence"][0]["page"] if n["evidence"] else ""))
+                       escape(mt.evidence_location(n["evidence"][0] if n["evidence"] else {})))
                     for n in data["nodes"])
     return ("<!doctype html><html lang='zh'><meta charset='utf-8'>"
             "<title>知识图谱</title><style>"

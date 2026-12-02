@@ -22,6 +22,9 @@ never moved between rows to make the grid look tidy.
 """
 
 import re
+from collections import defaultdict
+
+import layout as ly
 
 PUNCT_END = "。！？；：.!?;:，,"
 
@@ -109,9 +112,176 @@ def _cell_text(runs):
     return _tidy(text)
 
 
-def detect(page, max_area_ratio=0.78):
+RULE_TOL = 1.1
+
+
+def _near(values):
+    """Snap coordinates without chaining a long sequence of close edges."""
+    buckets = []
+    for v in sorted(values):
+        if buckets and v - buckets[-1][0] <= RULE_TOL:
+            buckets[-1].append(v)
+        else:
+            buckets.append([v])
+    return [sum(g) / len(g) for g in buckets]
+
+
+def _covers(segs, x0, x1):
+    far = x0
+    for a, b in sorted(segs):
+        if a > far + RULE_TOL:
+            return False
+        if b > far:
+            far = b
+        if far >= x1 - RULE_TOL:
+            return True
+    return False
+
+
+def _components(n, pairs):
+    groups = list(range(n))
+    def root(k):
+        while k != groups[k]:
+            groups[k] = groups[groups[k]]
+            k = groups[k]
+        return k
+    for a, b in pairs:
+        groups[root(a)] = root(b)
+    out = defaultdict(list)
+    for i in range(n):
+        out[root(i)].append(i)
+    return out.values()
+
+
+def _vector_components(rules):
+    horizontal, vertical = [], []
+    for x0, y0, x1, y1 in rules:
+        if abs(y0 - y1) <= 0.5:
+            horizontal.append(((y0 + y1) / 2, min(x0, x1), max(x0, x1)))
+        elif abs(x0 - x1) <= 0.5:
+            vertical.append(((x0 + x1) / 2, min(y0, y1), max(y0, y1)))
+    nh = len(horizontal)
+    pairs = [(hi, nh + vi) for hi, (y, left, right) in enumerate(horizontal)
+             for vi, (x, low, high) in enumerate(vertical)
+             if left - RULE_TOL <= x <= right + RULE_TOL
+             and low - RULE_TOL <= y <= high + RULE_TOL]
+    # Same-axis segments meeting or overlapping are the same stroke route.
+    for source, shift in ((horizontal, 0), (vertical, nh)):
+        ordered = sorted(enumerate(source), key=lambda item: item[1][0])
+        for i, (k, (point, a, b)) in enumerate(ordered):
+            for j in range(i + 1, len(ordered)):
+                q, (point2, c, d) = ordered[j]
+                if point2 - point > RULE_TOL:
+                    break
+                if c <= b + RULE_TOL and d >= a - RULE_TOL:
+                    pairs.append((k + shift, q + shift))
+    for connected in _components(nh + len(vertical), pairs):
+        hs = [horizontal[i] for i in connected if i < nh]
+        vs = [vertical[i-nh] for i in connected if i >= nh]
+        if len(hs) >= 3 and len(vs) >= 3:
+            yield hs, vs
+
+
+def _cell_source(runs, approximate=False):
+    """Same-row fragments have a physical location even if a word wraps."""
+    if not runs:
+        return "", None, []
+    lines = []
+    for r in sorted(runs, key=lambda x: (-x.y, x.x)):
+        if lines and abs(lines[-1][0].y - r.y) < 1.3:
+            lines[-1].append(r)
+        else:
+            lines.append([r])
+    source_runs = [{"text": r.text, "bbox": [round(r.x, 2), round(r.y, 2),
+                    round(r.x_end, 2), round(r.y, 2)]} for line in lines for r in line]
+    text = " ".join(ly._join_runs(line) for line in lines).strip()
+    ink = [round(min(r.x for r in runs), 2), round(max(r.y for r in runs), 2),
+           round(max(r.x_end for r in runs), 2), round(min(r.y for r in runs), 2)]
+    return text, ink, source_runs
+
+
+def _ruled_table(page, horizontal, vertical, banned):
+    xs = _near(x for x, _, _ in vertical)
+    ys = _near(y for y, _, _ in horizontal)[::-1]
+    nr, nc = len(ys)-1, len(xs)-1
+    if not (2 <= nr <= 80 and 2 <= nc <= 20 and nr*nc <= 600):
+        return None
+    if any(b-a < 5 for a, b in zip(xs, xs[1:])) or any(a-b < 5 for a, b in zip(ys, ys[1:])):
+        return None
+    bbox = [xs[0], ys[0], xs[-1], ys[-1]]
+    def v_wall(x, lo, hi):
+        return _covers(( (a,b) for x0,a,b in vertical if abs(x-x0)<=RULE_TOL), lo, hi)
+    def h_wall(y, lo, hi):
+        return _covers(( (a,b) for y0,a,b in horizontal if abs(y-y0)<=RULE_TOL), lo, hi)
+    if not (v_wall(xs[0], ys[-1], ys[0]) and v_wall(xs[-1], ys[-1], ys[0])
+            and h_wall(ys[0], xs[0], xs[-1]) and h_wall(ys[-1], xs[0], xs[-1])):
+        return None
+    joins = []
+    for row in range(nr):
+        for col in range(nc):
+            k = row*nc + col
+            if col and not v_wall(xs[col], ys[row+1], ys[row]):
+                joins.append((k, k-1))
+            if row and not h_wall(ys[row], xs[col], xs[col+1]):
+                joins.append((k, k-nc))
+    grid = [["" for _ in range(nc)] for _ in range(nr)]
+    cells = []
+    found = set()
+    filled = 0
+    for comp in _components(nr*nc, joins):
+        rr, cc = zip(*(divmod(k, nc) for k in comp))
+        a,b,c,d = min(rr), max(rr)+1, min(cc), max(cc)+1
+        if len(comp) != (b-a)*(d-c) or not (v_wall(xs[c],ys[b],ys[a])
+                and v_wall(xs[d],ys[b],ys[a]) and h_wall(ys[a], xs[c], xs[d])
+                and h_wall(ys[b], xs[c], xs[d])):
+            # Broken nonrectangular ink is not enough to infer a merged cell.
+            return None
+        selected = []
+        for r in page.runs:
+            if not r.text.strip() or id(r) in banned:
+                continue
+            if xs[c] < (r.x + r.x_end)/2 < xs[d] and ys[b] < r.y < ys[a]:
+                # A cross-cell run is ambiguous; never claim or drop it by guessing its column.
+                if r.x < xs[c]-2.5 or r.x_end > xs[d]+2.5:
+                    return None
+                selected.append(r)
+        text, ink, source_runs = _cell_source(selected)
+        grid[a][c] = text
+        filled += bool(text)
+        found.update(id(r) for r in selected)
+        cells.append({"row": a+1, "column": c+1, "rowspan": b-a, "colspan": d-c,
+                      "text": text, "bbox": [round(v, 2) for v in (xs[c], ys[a], xs[d], ys[b])],
+                      "ink_bbox": ink, "source_runs": source_runs})
+    if filled < 4 or len(found) < 4:
+        return None
+    return ({"page": page.index, "bbox": [round(v, 2) for v in bbox], "n_rows": nr,
+             "n_cols": nc, "rows": grid, "cells": cells, "confidence": "high",
+             "method": "vector_rules", "row_notes": "合并格依据缺失的内部线；内容放在其左上角"}, found)
+
+
+def detect(page, max_area_ratio=0.78, banned=None):
+    """Prefer closed vector grids; try the original text heuristic on leftover runs."""
+    excluded = set(banned or ())
+    tables, claimed = [], set()
+    rules = getattr(page, "rules", ())
+    # Dense figure ink must not dominate the execution budget.
+    if len(rules) <= 650:
+        for hs, vs in _vector_components(rules):
+            item = _ruled_table(page, hs, vs, excluded | claimed)
+            if item:
+                table, ids = item
+                tables.append(table)
+                claimed.update(ids)
+    candidates, ids = _detect_text(page, max_area_ratio, excluded | claimed)
+    tables.extend(candidates)
+    claimed.update(ids)
+    tables.sort(key=lambda t: (-t["bbox"][1], t["bbox"][0]))
+    return tables, claimed
+
+
+def _detect_text(page, max_area_ratio=0.78, excluded=None):
     """Return (tables, claimed_run_ids) for one page."""
-    runs = [r for r in page.runs if r.text.strip()]
+    runs = [r for r in page.runs if r.text.strip() and id(r) not in (excluded or ())]
     if len(runs) < 15:
         return [], set()
     unit = _unit(runs)
@@ -204,21 +374,31 @@ def detect(page, max_area_ratio=0.78):
                         continue
                     for k, rs in row.items():
                         cells.setdefault(k, []).extend(rs)
-                merged.append({k: _cell_text(v) for k, v in cells.items()})
+                merged.append(dict(cells))
         else:
             for ln, row in cells_by_line:
-                row = {k: _cell_text(v) for k, v in row.items()}
+                row = {k: list(v) for k, v in row.items()}
                 if not merged or row.get(0):
                     merged.append(dict(row))
                 else:
                     prev = merged[-1]
                     for k, v in row.items():
                         if v:
-                            prev[k] = _glue(prev.get(k, ""), v)
+                            prev.setdefault(k, []).extend(v)
 
         grid = []
-        for row in merged:
-            grid.append([row.get(k, "") for k in range(len(local_covered))])
+        cell_manifest = []
+        used = set()
+        for i, row in enumerate(merged, 1):
+            line = []
+            for k in range(len(local_covered)):
+                cruns = row.get(k, [])
+                text, ink, source_runs = _cell_source(cruns)
+                line.append(text)
+                used.update(id(r) for r in cruns)
+                cell_manifest.append({"row": i, "column": k+1, "rowspan": 1, "colspan": 1,
+                                      "text": text, "bbox": ink, "ink_bbox": ink, "source_runs": source_runs})
+            grid.append(line)
         filled_cells = sum(1 for row in grid for c in row if c)
         if len(grid) < 2 or filled_cells < 4:
             continue
@@ -237,11 +417,11 @@ def detect(page, max_area_ratio=0.78):
             "n_rows": len(grid),
             "n_cols": cols,
             "rows": grid,
+            "cells": cell_manifest,
+            "method": "text_corridors",
             "row_notes": "每行对应一条文本行；续行已向上合并",
             "confidence": ("high" if len(grid) >= 3 and cols >= 3
                            and filled_cells >= 2 * len(grid) else "medium"),
         })
-        for ln in region:
-            for r in ln["runs"]:
-                claimed.add(id(r))
+        claimed.update(used)
     return tables, claimed

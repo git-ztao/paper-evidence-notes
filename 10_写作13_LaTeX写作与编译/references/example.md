@@ -1,70 +1,66 @@
 # 示例（示例数据，非正式答案）
 
-以下是一份**虚构**的稿件与它的检查结果，用来展示输出长什么样、怎么读。
-所有文件名、数值、结论均为示例，不代表任何真实论文。
+包内 `examples/` 下四组稿件都是**虚构**的，用来展示输出长什么样、怎么读。
+下面的每段输出都是对该目录实跑的结果，可以逐条复现。
+
+```
+examples/ok/        paper_ok.tex + refs.bib                  一份干净稿
+examples/bad/       paper_bad.tex                            一份有多处真错的稿
+examples/revision/  paper_original.tex, paper_revised.tex    改稿前后
+examples/split/     main.tex + chapter1.tex + chapter2.tex   分文件稿
+```
 
 ---
 
-## 输入
-
-`sample.tex`（节选，行号即原文行号）：
-
-```latex
-1  \documentclass{article}
-2  \usepackage{amsmath}
-3  \usepackage{hyperref}
-4  \usepackage{geometry}
-5
-6  \title{A Lightweight Detector}
-7
-8  \begin{document}
-9  We evaluate on COCO_val and report 53.1 AP with a 30^ gain.
-10 \begin{equation}\label{eq:loss}
-11   L = \sum_i (y_i - \hat y_i)^2
-12 \end{equation}
-13 由式 (5) 可知，结果见图 4。
-```
-
-## 运行
+## 一、有错的稿：`examples/bad`
 
 ```bash
-python scripts/harness_entry.py --input ./sample --out ./out
+python scripts/harness_entry.py --input examples/bad --out out
 ```
 
-## 输出（摘）
+```
+harness: partial case=latex-case mode=static errors=8 warns=3 labels=2
+```
+
+`result.json` 摘要：
 
 ```jsonc
 {
   "status": "partial",
   "status_reason": [
-    "检出 6 处会导致编译失败或成品错误的问题",
+    "检出 8 处会导致编译失败或成品错误的问题",
     "未检测到 TeX 引擎，编译仅做静态推演（evidence=static）"
   ],
-  "checks": {"errors": 6, "warns": 2, "notes": 1}
+  "checks": {"errors": 8, "warns": 3, "notes": 2}
 }
 ```
 
-### findings（按严重度排序）
+### findings（按严重度排序，原文照抄）
 
 | 级别 | 码 | 行 | 说明 |
 |-|-|-|-|
-| error | `UNDERSCORE_IN_TEXT` | 9 | 文本模式下出现未转义的下划线 `_`（`COCO_val`） |
-| error | `CARET_IN_TEXT` | 9 | 文本模式下出现未转义的 `^`（`30^`） |
-| error | `TITLE_NOT_PRINTED` | 6 | 定义了 `\title` 但没有 `\maketitle` |
-| error | `MISSING_PACKAGE` | 10 | 3 个命令（`\toprule`/`\midrule`/`\bottomrule`）需要 booktabs |
-| error | `TABULAR_COL_MISMATCH` | 24 | 该行 4 列，列格式声明 3 列 |
-| error | `CITE_WITHOUT_BIBLIOGRAPHY` | 29 | 有 `\cite` 但无文献表命令 |
+| error | `TITLE_NOT_PRINTED` | 6 | 定义了 `\title` 但没有调用 `\maketitle` |
+| error | `CARET_IN_TEXT` | 10 | 文本模式下出现未转义的 `^` |
+| error | `UNDERSCORE_IN_TEXT` | 10 | 文本模式下出现未转义的 `_` |
+| error | `MISSING_PACKAGE` | 20 | 3 个命令（`\toprule`、`\midrule`、`\bottomrule`）属于宏包 booktabs，导言区没有加载它 |
+| error | `TABULAR_COL_MISMATCH` | 24 | 该行列数为 4，与列格式声明的 3 列不符 |
+| error | `CITE_WITHOUT_BIBLIOGRAPHY` | 29 | 有 1 处 `\cite`，但没有任何参考文献列表命令 |
+| error | `UNDEFINED_REF` | 29 | `\ref{fig:missing}` 没有对应的 `\label` |
+| error | `DUPLICATE_LABEL` | 30 | 标签 `tab:r` 重复定义（第 18 行已定义） |
 | warn | `HYPERREF_ORDER` | 1 | hyperref 在 geometry 之前加载 |
-| warn | `HARDCODED_REF_STALE` | 13 | 手写"图 4"，但全文只有 0 个图 |
+| warn | `HARDCODED_REF_STALE` | 14 | 正文手写"式 5"，但全文只有 1 个公式 |
+| warn | `HARDCODED_REF_STALE` | 14 | 正文手写"图 4"，但全文没有任何图 |
+| note | `NO_TEX_ENGINE` | — | 本机未检测到 TeX 发行版，本次为源码级静态检查 |
+| note | `UNUSED_LABEL` | 11 | 1 个标签定义了但正文没有引用：`eq:a` |
 
-单条完整形态：
+单条完整形态（`diagnostics.json` 里每条都是这个结构）：
 
 ```jsonc
 {
   "code": "UNDERSCORE_IN_TEXT",
   "severity": "error",
-  "file": "sample.tex",
-  "line": 9,
+  "file": "paper_bad.tex",
+  "line": 10,
   "col": 21,
   "snippet": "We evaluate on COCO_val and report 53.1 AP with a 30^ gain.",
   "message": "文本模式下出现未转义的下划线 _",
@@ -74,74 +70,110 @@ python scripts/harness_entry.py --input ./sample --out ./out
 }
 ```
 
-### 改法
+注意 `MISSING_PACKAGE` 把三个命令压成**一条**：同一个宏包缺一次说一次就够，
+刷三遍只会让人以为有三处错。`HARDCODED_REF_STALE` 则按对象拆开——"式 5" 与
+"图 4" 是两件独立的事，改法不同。
 
-```diff
-- \title{A Lightweight Detector}
-+ \title{A Lightweight Detector}
-+ \author{A. Author}
-  \begin{document}
-+ \maketitle
+### 人读报告
 
-- We evaluate on COCO_val and report 53.1 AP with a 30^ gain.
-+ We evaluate on COCO\_val and report 53.1\,AP with a 30\% speed-up.
+`out/diagnostics.md` 按"错误 → 警告 → 提示"分节，每条给「为什么 / 怎么改 / 依据」：
 
-- 由式 (5) 可知，结果见图 4。
-+ 由式~\eqref{eq:loss} 可知，结果见图~\ref{fig:pipeline}。
+```markdown
+## 一、8 处错误：会让编译失败或成品出错
+
+先修这一节。修完后重跑，很多后面的条目会自己消失——
+它们的根因是这里的某一条。
+
+### TITLE_NOT_PRINTED · `paper_bad.tex:6:1`
+
+定义了 \title 但没有调用 \maketitle
+
+- **为什么**：标题不会出现在成品里，模板必填项形同缺失
+- **怎么改**：在 \begin{document} 之后补 \maketitle
+- **依据**：全文只有 title 没有 maketitle
 ```
-
-改完再跑一次：
-
-```
-harness: partial case=sample mode=static errors=0 warns=0 labels=3
-```
-
-`errors` 归零，`warns` 归零，剩下的 `NO_TEX_ENGINE` / `UNCITED_BIB_ENTRY` 是 `note`。
-`status` 仍是 `partial`，因为**没有真编译** —— 这是设计如此，见 `output-contract.md`。
 
 ---
 
-## 第二个示例：改稿对比
+## 二、干净的稿：`examples/ok`
 
-### 原稿 `paper_original.tex`
-
-```latex
-\section{Results}\label{sec:res}
-Our method reaches 53.1 AP at 11.4 ms, a 3.7 point gain.
-The gain is concentrated in small objects, as Table~\ref{tab:a} shows.
+```bash
+python scripts/harness_entry.py --input examples/ok --out out
 ```
 
-### 改稿 `paper_revised.tex`
-
-```latex
-\section{Experimental Results}\label{sec:res}
-Our method reaches 53.4 AP at 11.4 ms, a 3.7 point gain. % 修正：取三次运行中位数
-The gain is concentrated in small objects, as Table~\ref{tab:b} shows.
+```
+harness: partial case=latex-case mode=static errors=0 warns=0 labels=7
 ```
 
-### 输出
+`status` 仍是 `partial`，但原因只有一个：**没有真编译**。三条 `note` 分别是
+`NO_TEX_ENGINE`、`UNCITED_BIB_ENTRY`（`.bib` 里 `uncited2020` 没被引用）、
+`UNUSED_LABEL`（3 个标签没被引用）。它们不断言"稿子有问题"，只陈述事实。
+
+0 error 不等于"编译一定过"，这一点写进 `uncertainty`，见 `output-contract.md`。
+
+---
+
+## 三、改稿对比：`examples/revision`
+
+```bash
+python scripts/harness_entry.py --input examples/revision --out out
+```
+
+```
+harness: partial case=latex-case mode=static errors=0 warns=2 labels=2
+```
+
+`diff` 字段：
+
+```jsonc
+{"value_changes": 2, "value_removed": 0, "ref_changes": 1, "cite_changes": 0,
+ "math_changes": 0, "section_changes": 1, "unannotated": 0, "numbers_compared": 7,
+ "original": "paper_original.tex", "revised": "paper_revised.tex"}
+```
 
 | 级别 | 码 | 行 | 说明 |
 |-|-|-|-|
 | warn | `SECTION_RENAMED` | 7 | 小节标题由 Results 改为 Experimental Results |
-| warn | `REF_RETARGETED` | 9 | `\ref{tab:a}` 改为 `\ref{tab:b}` |
-| note | `VALUE_CHANGED` | 8 | 数值由 53.1 变为 53.4（**附近有注释说明**） |
+| warn | `REF_RETARGETED` | 9 | 交叉引用由 `\ref{tab:a}` 改为 `\ref{tab:b}` |
+| note | `VALUE_CHANGED` | 8 | 同一句里的数值由 53.1 变为 53.4（附近有注释说明） |
+| note | `VALUE_CHANGED` | 12 | 同一句里的数值由 53.1 变为 53.4（附近有注释说明） |
 
-`VALUE_CHANGED` 是 `note` 而不是 `warn`，因为改稿里写了 `% 修正：取三次运行中位数`。
-把注释删掉，同一条会变成 `warn`，`diff.unannotated` 变成 1。
+改稿里写了 `% 修正：取三次运行中位数`，所以 `VALUE_CHANGED` 是 `note` 而不是
+`warn`，`diff.unannotated` = 0。把那条注释删掉，同一条会变成 `warn`，
+`unannotated` 变成 2。
 
 **为什么值得单独做这件事**：编译器对"53.1 改成 53.4"一个字都不会说。
 如果这是重新生成表格时的意外漂移，摘要、结论、图注里的数字就全对不上了。
 
 ### 一个反例（本技能不报）
 
-改稿把 53.1 改成 53.4，但**表格里仍是 53.1**。这种情况本技能只报两次变动，
-不会报"正文与表格不一致"——因为判断哪一处是权威值需要作者意图。
-这条写进了 `uncertainty`，不写在 `findings` 里。
+改稿把正文的 53.1 改成 53.4，但**表格里仍是 53.1**。这种情况只报两次数值变动，
+不报"正文与表格不一致"——判断哪一处是权威值需要作者意图。这条写进
+`uncertainty`，不写进 `findings`。
 
 ---
 
-## 第三个示例：没有意义的输入
+## 四、分文件稿：`examples/split`
+
+```bash
+python scripts/harness_entry.py --input examples/split --out out
+```
+
+```
+harness: partial case=latex-case mode=static errors=3 warns=0 labels=0
+```
+
+主文件 `main.tex` 用 `\input{chapter1}` 与 `\input{chapter2.tex}` 各引一个子文件
+——一个带 `.tex`、一个不带，两种写法都得认。子文件没有 `\documentclass`，
+**不会**被当成独立文档报错；它们的问题归到各自文件的行号上。
+
+3 条错误全部落在 `chapter2.tex`：`UNDERSCORE_IN_TEXT`、`TABULAR_COL_MISMATCH`、
+`UNDEFINED_REF`。若把 `chapter1.tex` 单独喂进去，才会出现"没有
+`\documentclass`"——那是输入不是文档，不是稿子的问题。
+
+---
+
+## 五、没有意义的输入
 
 ```bash
 $ python scripts/harness_entry.py --input ./empty --out ./out

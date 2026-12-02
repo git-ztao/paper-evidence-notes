@@ -1,2 +1,2 @@
-https://github.com/git-ztao/paper-evidence-notes/tree/main/latex-build-checker
+https://github.com/git-ztao/paper-evidence-notes/tree/main/10_%E5%86%99%E4%BD%9C13_LaTeX%E5%86%99%E4%BD%9C%E4%B8%8E%E7%BC%96%E8%AF%91
 SKILL.md

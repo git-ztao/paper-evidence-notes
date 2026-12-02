@@ -30,7 +30,7 @@ if HERE not in sys.path:
 
 import material as mt                                   # noqa: E402
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 # ---------------------------------------------------------------- patterns
 
@@ -40,10 +40,10 @@ METRIC = r"(?:mAP(?:50|75|_S|_M|_L)?|AP(?:50|75|s|m|l)?|AR|FPS|IoU|PSNR|SSIM|" \
 VALUE = r"[-+]?\d+(?:\.\d+)?"
 UNIT = r"(?:%|％|ms|s|fps|FPS|GFLOPs|M|K|倍|×)"
 
-METRIC_RE = re.compile(r"(%s)\s*(?:为|是|达到|达|=|:|：|of|is|at)?\s*(%s)\s*(%s)?"
+METRIC_RE = re.compile(r"(?<![A-Za-z0-9])(%s)(?![A-Za-z0-9])\s*(?:为|是|达到|达|=|:|：|of|is|at)?\s*(%s)\s*(%s)?"
                        % (METRIC, VALUE, UNIT), re.I)
 # Chinese and most tables put the number first: "达到 53.0 AP"
-METRIC_RE_REV = re.compile(r"(%s)\s*(%s)?\s*(%s)\b" % (VALUE, UNIT, METRIC),
+METRIC_RE_REV = re.compile(r"(?<![A-Za-z0-9])(%s)\s*(%s)?\s*(%s)(?![A-Za-z0-9])" % (VALUE, UNIT, METRIC),
                            re.I)
 MODEL_RE = re.compile(r"\b([A-Z][A-Za-z]*(?:[-\s]?(?:v|V)?\d+(?:\.\d+)?)?"
                       r"(?:[A-Z]{2,})?)\b")
@@ -70,15 +70,36 @@ ALIAS_DECL = re.compile(r"([\u4e00-\u9fff\u2014]{2,20}|[A-Za-z][A-Za-z\-]*"
 OUTPERFORM = re.compile(r"(?:优于|高于|超过|胜过|比[^。；]{0,14}?高|比[^。；]{0,14}?快|"
                         r"outperform(?:s|ed)?|better than|surpass(?:es|ed)?|"
                         r"exceeds?)", re.I)
-USE = re.compile(r"(?:使用|采用|基于|引入|uses?|using|builds? on|based on|employs?|"
-                 r"incorporat(?:es|ing))", re.I)
+USE = re.compile(r"(?:使用|采用|基于|引入|\b(?:uses?|used|using|builds? on|based on|employs?|"
+                 r"incorporat(?:es|ing))\b)", re.I)
 TRAIN_ON = re.compile(r"(?:在|on)\s*.{0,12}(?:训练|trained)", re.I)
 EVAL_ON = re.compile(r"(?:在|on)\s*.{0,12}(?:上|评测|评估|测试|evaluat|test|benchmark)",
                      re.I)
 SUPPORT = re.compile(r"(?:表明|证明|说明|验证|support(?:s|ed)?|show(?:s|ed)? that|"
                      r"demonstrat(?:es|ed))", re.I)
-CONTRADICT = re.compile(r"(?:然而|但是|相反|矛盾|不一致|however|in contrast|"
-                        r"contradict(?:s|ed)?|unlike)", re.I)
+CONTRADICT = re.compile(r"(?:相矛盾|矛盾于|不一致于|\bcontradict(?:s|ed)?\b)", re.I)
+NEGATED = re.compile(r"并未|未能|没有|无法|不能|不优于|并不|无显著|\b(?:not|no|never|neither|without)\b", re.I)
+AMBIGUOUS_COMPARISON = re.compile(r"结论相反|视.+而定|\b(?:the reverse|reversed|opposite held)\b", re.I)
+HYPOTHESIS = re.compile(r"可能|推测|假设|预计|\b(?:may|might|could|would|hypothesi[sz]\w*|speculat\w*)\b", re.I)
+REPORTED = re.compile(r"据.{1,20}(?:报道|等)|已有研究|前人|\bet al\b|\bprior (?:work|studies)\b|"
+                      r"\b(?:previous|earlier) (?:work|study|studies)\b|\[\d+(?:\s*[,–-]\s*\d+)*\]", re.I)
+EN_METHOD = re.compile(r"\b([A-Za-z][A-Za-z0-9-]{2,24})\s+(?:algorithm|model|framework|method|detector|sensor)\b", re.I)
+EN_MATERIAL = re.compile(r"\b([A-Za-z][A-Za-z0-9-]{2,24})\s+(?:sample|film|alloy|specimen|coating)s?\b", re.I)
+AUTHOR_REPORT = re.compile(r"\b(?:we found|we observed|our results showed|we conclude)\b|本研究发现|结果表明", re.I)
+CONDITION = re.compile(r"\b(?:on|under|at|with|when|using|in|for|during)\s+[^,.;]+|(?:在|仅在|当|于)[^，。；]+", re.I)
+
+
+def relation_attribution(block):
+    if block.kind in ("reference", "caption", "table", "supplement"):
+        return "context"
+    if NEGATED.search(block.text):
+        return "negative"
+    if HYPOTHESIS.search(block.text) or AMBIGUOUS_COMPARISON.search(block.text):
+        return "hypothesis"
+    if REPORTED.search(block.text) or block.location.get("section", "") and re.search(
+            r"related work|literature review|background|相关工作|文献综述", block.location["section"], re.I):
+        return "reported"
+    return "source_statement"
 
 TYPE_RULES = [
     ("metric", re.compile(r"^(%s)$" % METRIC, re.I)),
@@ -116,11 +137,10 @@ def clean_name(name):
 
 
 def norm_key(name):
-    """Identity key: case, hyphens, spaces and a trailing plural s are noise."""
+    """Join only superficial spelling differences, without stripping plural s."""
     key = name.strip().lower()
     key = key.replace("—", "-").replace("–", "-")
     key = re.sub(r"[\s\-_]+", "", key)
-    key = re.sub(r"(?<=[a-z])s$", "", key) if len(key) > 4 else key
     return key
 
 
@@ -136,57 +156,72 @@ def _type_of(name):
 
 
 class Graph(object):
-    def __init__(self):
+    def __init__(self, scoped=False):
         self.nodes = {}
         self.edges = []
+        self.edge_keys = {}
+        self.scoped = scoped
         self.alias_merges = []
         self.alias_candidates = []
         self.unreadable = []
 
     # -- nodes ---------------------------------------------------------
+    def key_for(self, name, block, kind):
+        base = norm_key(name)
+        if self.scoped:
+            return json.dumps([block.doc, base], ensure_ascii=False, separators=(",", ":"))
+        return base
+
     def add_node(self, name, block, kind=None):
-        name = clean_name(name)
+        name = mt.norm_space(name) if kind == "conclusion" else clean_name(name)
         if not name or len(name) < 2:
             return None
-        key = norm_key(name)
+        kind = kind or _type_of(name)
+        key = self.key_for(name, block, kind)
         node = self.nodes.get(key)
         if node is None:
             node = {"id": "n%d" % (len(self.nodes) + 1), "key": key,
-                    "name": name, "type": kind or _type_of(name),
+                    "name": name, "type": kind,
                     "aliases": [], "evidence": [], "mentions": 0,
                     "confidence": "medium"}
             self.nodes[key] = node
+            if self.scoped:
+                node["scope_source_id"] = block.doc
         node["mentions"] += 1
         if name != node["name"] and name not in node["aliases"]:
             node["aliases"].append(name)
-        if len(node["evidence"]) < 6:
-            node["evidence"].append(self._ev(block))
+        if len(node["evidence"]) < 6 and not any(e["block"] == block.index and e["doc"] == block.doc
+                                                for e in node["evidence"]):
+            node["evidence"].append(self._ev(block, term=name))
         if len(node["evidence"]) >= 2:
             node["confidence"] = "high"
         return node
 
-    def _ev(self, block):
-        return {"doc": block.doc, "page": block.page, "offset": block.start,
-                "quote": block.text[:300]}
+    def _ev(self, block, **fields):
+        return {**block.ref(), "quote": block.text, **fields}
 
-    def find(self, name):
-        return self.nodes.get(norm_key(name))
+    def find(self, name, block):
+        return self.nodes.get(self.key_for(name, block, _type_of(name)))
 
     # -- edges ---------------------------------------------------------
-    def add_edge(self, src, dst, rel, block, strength="direct", condition=""):
+    def add_edge(self, src, dst, rel, block, strength="direct", condition="", attribution="source_statement",
+                 surfaces=None, cue=""):
         if not src or not dst or src["key"] == dst["key"]:
             return None
-        for edge in self.edges:
-            if (edge["src"] == src["id"] and edge["dst"] == dst["id"]
-                    and edge["type"] == rel):
-                if len(edge["evidence"]) < 4:
-                    edge["evidence"].append(self._ev(block))
-                return edge
+        key = (src["id"], dst["id"], rel, block.doc, strength, condition, attribution)
+        surface_a, surface_b = surfaces or (src["name"], dst["name"])
+        ev = self._ev(block, src_surface=surface_a, dst_surface=surface_b, cue=cue)
+        prior = self.edge_keys.get(key)
+        if prior:
+            if len(prior["evidence"]) < 4:
+                prior["evidence"].append(ev)
+            return prior
         edge = {"id": "e%d" % (len(self.edges) + 1), "src": src["id"],
                 "dst": dst["id"], "src_name": src["name"],
                 "dst_name": dst["name"], "type": rel, "strength": strength,
-                "condition": condition, "evidence": [self._ev(block)]}
+                "condition": condition, "source_id": block.doc, "attribution": attribution, "evidence": [ev]}
         self.edges.append(edge)
+        self.edge_keys[key] = edge
         return edge
 
 
@@ -198,9 +233,12 @@ def _sentence_entities(sentence):
         base = token.split("-")[0]
         if base in STOPWORDS or len(base) < 3:
             continue
-        if not re.search(r"[A-Z]", token[0]) or token.isupper() and len(token) < 3:
+        if not re.search(r"[A-Z]", token[0]) or not (
+                re.search(r"\d|[a-z][A-Z]", token) or token.isupper() and len(token) >= 3):
             continue
         found.append(token)
+    for pat in (EN_METHOD, EN_MATERIAL):
+        found += [m.group(1) for m in pat.finditer(sentence) if m.group(1) not in STOPWORDS]
     for m in KNOWN_DATASET.finditer(sentence):
         found.append(m.group(1))
     for m in TASK_RE.finditer(sentence):
@@ -232,7 +270,7 @@ def _mentions(sentence, name):
         start = at + 1
 
 
-def _pair_around(sentence, names, cue_at):
+def _pair_around(sentence, names, cue_at, cue_end=None):
     """The two entities closest to a cue word, one on each side when possible.
 
     "A outperforms B on COCO" must yield A→B, never A→COCO: the cue sits
@@ -244,7 +282,7 @@ def _pair_around(sentence, names, cue_at):
             if end <= cue_at:
                 if left is None or end > left[1]:
                     left = (name, start, end)
-            elif start >= cue_at:
+            elif start >= (cue_end if cue_end is not None else cue_at):
                 if right is None or start < right[1]:
                     right = (name, start, end)
     if left and right:
@@ -256,31 +294,52 @@ def _pair_around(sentence, names, cue_at):
     return (names[0], names[1] if len(names) > 1 else None)
 
 
+def measurement_subject(text, metric_start, names, graph, block):
+    prefix = text[:metric_start]
+    compare = OUTPERFORM.search(prefix)
+    if compare:
+        # "A outperforms B and reaches 91%" retains A as grammatical subject.
+        # Only apply to the explicit continuation, not "B scored 88%".
+        tail = prefix[compare.end():]
+        if re.search(r"(?:[,，]|\band\b)\s*(?:achiev\w*|reach\w*|report\w*|obtain\w*|yield\w*|attain\w*|scor\w*|"
+                     r"达到|达|取得|得到|并达到)\s*(?:an?\s+|the\s+)?$", tail, re.I):
+            prefix = prefix[:compare.start()]
+        else:
+            return None
+    choices = {}
+    for name in names:
+        n = graph.find(name, block)
+        if n is not None and n["type"] in ("method", "material"):
+            for _start, end in _mentions(prefix, name):
+                choices[n["id"]] = n
+    return next(iter(choices.values())) if len(choices) == 1 else None
+
+
 def extract(blocks, docs_meta):
-    graph = Graph()
+    graph = Graph(scoped=any(b.location.get("paragraph_id") for b in blocks))
     for block in blocks:
         text = block.text
+        if block.kind == "reference":
+            continue
         seen_metric_at = set()
         for m in METRIC_RE.finditer(text):
             seen_metric_at.add(m.start(1))
         for m in METRIC_RE.finditer(text):
             metric = graph.add_node(m.group(1), block, "metric")
             if metric is not None:
-                metric.setdefault("values", []).append({
+                metric.setdefault("values", []).append(graph._ev(block, **{
                     "value": m.group(2),
                     "unit": (m.group(3) or "").strip(),
-                    "doc": block.doc, "page": block.page,
-                    "quote": text[:300], "scope": "sentence"})
+                    "scope": "sentence"}))
         for m in METRIC_RE_REV.finditer(text):
             if m.start(3) in seen_metric_at:
                 continue
             metric = graph.add_node(m.group(3), block, "metric")
             if metric is not None:
-                metric.setdefault("values", []).append({
+                metric.setdefault("values", []).append(graph._ev(block, **{
                     "value": m.group(1),
                     "unit": (m.group(2) or "").strip(),
-                    "doc": block.doc, "page": block.page,
-                    "quote": text[:300], "scope": "sentence"})
+                    "scope": "sentence"}))
         for m in CITE_RE.finditer(text):
             who = m.group(1)
             year = m.group(2)
@@ -291,41 +350,37 @@ def extract(blocks, docs_meta):
                 node.setdefault("year", year)
 
         names = _sentence_entities(text)
-        nodes = [graph.add_node(n, block) for n in names]
+        categorized = {m.group(1): "method" for m in EN_METHOD.finditer(text)}
+        categorized.update({m.group(1): "material" for m in EN_MATERIAL.finditer(text)})
+        categorized.update({m.group(1): "dataset" for pattern in (DATASET_RE, DATASET_AFTER, KNOWN_DATASET)
+                            for m in pattern.finditer(text)})
+        nodes = [graph.add_node(n, block, categorized.get(n)) for n in names]
+        authored = AUTHOR_REPORT.search(text)
+        if authored and relation_attribution(block) == "source_statement":
+            proposition = text[authored.end():].strip(" ,，:：")
+            if 8 <= len(proposition) <= 170:
+                graph.add_node(proposition, block, "conclusion")
         for m in list(METRIC_RE.finditer(text)) + list(METRIC_RE_REV.finditer(text)):
             group = 1 if m.re in (METRIC_RE,) else 3
             metric_name = m.group(group)
             value = m.group(2) if metric_name == m.group(1) else m.group(1)
-            unit = m.group(3) if metric_name == m.group(1) else m.group(2)
+            metric_is_first = m.re is METRIC_RE
+            unit = m.group(3) if metric_is_first else m.group(2)
             metric_node = graph.add_node(metric_name, block, "metric")
-            before = []
-            for name in names:
-                for start, end in _mentions(text, name):
-                    if end <= m.start():
-                        node = graph.find(name)
-                        if node is not None and node["type"] != "metric":
-                            before.append((end, node))
-            before.sort(key=lambda t: -t[0])
-            subject = None
-            for _end, node in before:
-                if node["type"] not in ("dataset", "metric"):
-                    subject = node
-                    break
-            if subject is None and before:
-                subject = before[0][1]
+            subject = measurement_subject(text, m.start(), names, graph, block)
             window = text[max(0, m.start() - 14):m.start()]
-            scope = "subject"
+            attribution = relation_attribution(block)
+            scope = "subject" if subject and attribution == "source_statement" else "sentence"
             if re.search(r"(比|高于|低于|高|低|差|优于|outperform|than)", window):
                 scope, subject = "delta", None
             if metric_node is not None:
-                metric_node.setdefault("measurements", []).append({
+                metric_node.setdefault("measurements", []).append(graph._ev(block, **{
                     "value": (value or "").strip(),
-                    "unit": (unit or m.group(2) or "").strip(),
+                    "unit": (unit or "").strip(),
                     "subject": subject["name"] if subject else "",
                     "subject_key": subject["key"] if subject else "",
                     "scope": scope,
-                    "doc": block.doc, "page": block.page,
-                    "quote": text[:300]})
+                    "attribution": attribution}))
         nodes = [n for n in nodes if n is not None]
         for i, a in enumerate(nodes):
             for b in nodes[i + 1:]:
@@ -333,29 +388,32 @@ def extract(blocks, docs_meta):
                     continue
                 lex = min(len(a["name"]), len(b["name"]))
                 if lex >= 4 and (a["name"] in b["name"] or b["name"] in a["name"]):
-                    graph.alias_candidates.append({
-                        "a": a["name"], "b": b["name"], "doc": block.doc,
-                        "page": block.page, "reason": "one name contains the other",
-                        "quote": text[:200]})
+                    graph.alias_candidates.append({"a": a["name"], "b": b["name"],
+                                                   "reason": "one name contains the other",
+                                                   **graph._ev(block)})
         if len(nodes) < 2:
             continue
-        names = [n["name"] for n in nodes]
-        cue, rel = None, None
+        relation_match, rel = None, None
         for pattern, label in ((OUTPERFORM, "outperforms"),
                                (TRAIN_ON, "compared_on"),
                                (USE, "uses"), (SUPPORT, "supports"),
                                (CONTRADICT, "contradicts")):
             m = pattern.search(text)
             if m:
-                cue, rel = m.start(), label
+                relation_match, rel = m, label
                 break
         if rel is None:
             continue
-        a_name, b_name = _pair_around(text, names, cue)
+        if rel == "outperforms" and relation_match.group().startswith("比") and len(relation_match.group()) > 2:
+            cue_end = relation_match.start() + 1
+        else:
+            cue_end = relation_match.end()
+        cue = relation_match.start()
+        a_name, b_name = _pair_around(text, names, cue, cue_end)
         if not b_name:
             continue
-        a = graph.find(a_name)
-        b = graph.find(b_name)
+        a = graph.find(a_name, block)
+        b = graph.find(b_name, block)
         if a is None or b is None or a["key"] == b["key"]:
             continue
         if a["type"] in ("dataset", "metric"):
@@ -364,7 +422,7 @@ def extract(blocks, docs_meta):
             # the source with the leftmost method-like entity in the sentence.
             alternatives = []
             for name in names:
-                node = graph.find(name)
+                node = graph.find(name, block)
                 if node is None or node["type"] in ("dataset", "metric"):
                     continue
                 if node["key"] == b["key"]:
@@ -374,27 +432,54 @@ def extract(blocks, docs_meta):
                     alternatives.append((pos, node))
             if alternatives:
                 a = sorted(alternatives, key=lambda t: t[0])[0][1]
-        condition = ""
-        if rel == "compared_on":
-            condition = "同句出现训练与评测表述，条件须回原文核对"
-        graph.add_edge(a, b, rel, block, "direct", condition)
+                a_name = a["name"]
+        if rel == "outperforms" and (a["type"] in ("dataset", "metric") or b["type"] in ("dataset", "metric")):
+            continue
+        attribution = relation_attribution(block)
+        strength = "direct" if attribution == "source_statement" else "coincident"
+        conditions = CONDITION.findall(text)
+        condition = " | ".join(c.strip() for c in conditions)
+        graph.add_edge(a, b, rel, block, strength, condition, attribution,
+                       (a_name, b_name), relation_match.group())
 
+    definitions = {}
     for block in blocks:
         for m in ALIAS_DECL.finditer(block.text):
             long_form, short = m.group(1).strip(), m.group(2).strip()
             if len(short) < 2 or len(long_form) <= len(short):
                 continue
-            src = graph.find(long_form) or graph.add_node(long_form, block)
+            long_form = clean_name(long_form)
+            initials = "".join(x[0] for x in re.findall(r"[A-Za-z0-9]+", long_form)).casefold()
+            if re.search(r"[A-Za-z]", long_form) and initials != re.sub(r"[^a-z0-9]", "", short.casefold()):
+                continue
+            src = graph.find(long_form, block) or graph.add_node(long_form, block)
             if src is None:
                 continue
-            if short not in src["aliases"]:
-                src["aliases"].append(short)
-                graph.alias_merges.append({
-                    "canonical": src["name"], "alias": short,
-                    "reason": "全称与缩写在同一句原文中并列出现",
-                    "evidence": graph._ev(block)})
+            key = graph.key_for(short, block, "concept")
+            definitions.setdefault(key, []).append((src, short, block))
 
-    _repoint_aliases(graph)
+    _repoint_aliases(graph, definitions)
+    if graph.scoped:
+        cohorts = {}
+        for n in graph.nodes.values():
+            for form in sorted(set(norm_key(x) for x in [n["name"], *n["aliases"]])):
+                cohorts.setdefault(form, []).append(n)
+        seen_candidates = set()
+        for surface, same in cohorts.items():
+            if len(same) < 2:
+                continue
+            for idx, a in enumerate(same):
+                for b in same[idx+1:]:
+                    pair = (a["id"], b["id"])
+                    if (pair in seen_candidates or a["scope_source_id"] == b["scope_source_id"]):
+                        continue
+                    seen_candidates.add(pair)
+                    graph.alias_candidates.append({
+                        "a": a["name"], "b": b["name"], "a_id": a["id"], "b_id": b["id"],
+                        "shared_surface_key": surface,
+                        "reason": "跨篇拼写相同，材料仅证明各自出现，身份或实验实例未对齐",
+                        "sources": [a["scope_source_id"], b["scope_source_id"]],
+                        "evidence": [a["evidence"][0], b["evidence"][0]]})
     for entry in docs_meta:
         if entry.get("error"):
             graph.unreadable.append(entry)
@@ -402,32 +487,41 @@ def extract(blocks, docs_meta):
     return graph
 
 
-def _repoint_aliases(graph):
+def _repoint_aliases(graph, definitions):
     """Edges made before a merge may name the abbreviation; point them at the
     canonical node so the graph has one identity per object."""
-    alias_to_key = {}
-    for node in graph.nodes.values():
-        for alias in node["aliases"]:
-            alias_to_key[norm_key(alias)] = node["key"]
-    if not alias_to_key:
-        return
-    for edge in graph.edges:
-        for side in ("src", "dst"):
-            name_key = norm_key(graph.nodes[edge[side]]["name"]) if edge[side] in graph.nodes else None
-            if name_key is None:
-                continue
-        for side, name_field in (("src", "src_name"), ("dst", "dst_name")):
-            target = alias_to_key.get(norm_key(edge[name_field]))
-            if target and target in graph.nodes:
-                edge[side] = graph.nodes[target]["id"]
-                edge[name_field] = graph.nodes[target]["name"]
-    seen = set()
+    redirects = {}
+    for key, rows in definitions.items():
+        canonical = {r[0]["id"] for r in rows}
+        src, short, block = rows[0]
+        if len(canonical) != 1 or (not graph.scoped and len({r[2].doc for r in rows}) > 1):
+            graph.alias_candidates.append({"a": short, "b": " / ".join(sorted({r[0]["name"] for r in rows})),
+                                           "reason": "缩写有多个定义或跨篇定义，待核对",
+                                           **graph._ev(block)})
+            continue
+        old = graph.nodes.get(key)
+        if old is not None and old["id"] != src["id"] and any(e["doc"] != block.doc for e in old["evidence"]):
+            graph.alias_candidates.append({"a": short, "b": src["name"], "reason": "缩写跨篇出现，定义仅支持当前原文",
+                                           **graph._ev(block)})
+            continue
+        if short not in src["aliases"]:
+            src["aliases"].append(short)
+            graph.alias_merges.append({"canonical": src["name"], "canonical_id": src["id"], "alias": short,
+                                       "reason": "当前论文同句声明全称与缩写",
+                                       "evidence": graph._ev(block)})
+        if old is not None and old["id"] != src["id"]:
+            redirects[old["id"]] = src
+            src["mentions"] += old["mentions"]
+            src["evidence"].extend(old["evidence"])
+            del graph.nodes[key]
     unique = []
     for edge in graph.edges:
-        key = (edge["src"], edge["dst"], edge["type"])
-        if key in seen or edge["src"] == edge["dst"]:
+        for side in ("src", "dst"):
+            if edge[side] in redirects:
+                target = redirects[edge[side]]
+                edge[side], edge[side + "_name"] = target["id"], target["name"]
+        if edge["src"] == edge["dst"]:
             continue
-        seen.add(key)
         unique.append(edge)
     for i, edge in enumerate(unique, 1):
         edge["id"] = "e%d" % i
@@ -437,9 +531,11 @@ def _repoint_aliases(graph):
 def _score_confidence(graph):
     for node in graph.nodes.values():
         docs = {e["doc"] for e in node["evidence"]}
-        if len(node["evidence"]) >= 3 and len(docs) >= 2:
+        if len({(e["doc"], e["block"]) for e in node["evidence"]}) >= 3 and len(docs) >= 2:
             node["confidence"] = "high"
-        elif len(node["evidence"]) == 1:
+        elif len({(e["doc"], e["block"]) for e in node["evidence"]}) > 1:
+            node["confidence"] = "medium"
+        else:
             node["confidence"] = "low"
     for edge in graph.edges:
         if edge["strength"] == "direct" and len(edge["evidence"]) >= 2:
@@ -453,12 +549,17 @@ def _score_confidence(graph):
 def dump(graph, out_dir, docs_meta):
     data = {
         "skill": {"name": "paper-knowledge-graph", "version": VERSION},
-        "nodes": sorted(graph.nodes.values(), key=lambda n: n["id"]),
-        "edges": sorted(graph.edges, key=lambda e: e["id"]),
+        "nodes": sorted(graph.nodes.values(), key=lambda n: int(n["id"][1:])),
+        "edges": sorted(graph.edges, key=lambda e: int(e["id"][1:])),
         "alias_merges": graph.alias_merges,
         "alias_candidates": graph.alias_candidates[:80],
         "documents": docs_meta,
     }
+    write_graph(data, out_dir)
+    return data
+
+
+def write_graph(data, out_dir):
     mt.write_json(os.path.join(out_dir, "graph.json"), data)
     with open(os.path.join(out_dir, "nodes.jsonl"), "w", encoding="utf-8",
               newline="\n") as fh:
@@ -468,17 +569,26 @@ def dump(graph, out_dir, docs_meta):
               newline="\n") as fh:
         for edge in data["edges"]:
             fh.write(json.dumps(edge, ensure_ascii=False) + "\n")
-    return data
 
 
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description="extract entities and relations")
-    ap.add_argument("--input", nargs="+", required=True)
+    ap.add_argument("--input", nargs="+")
+    ap.add_argument("--corpus", help="directory containing corpus-manifest.json")
     ap.add_argument("--out", default=".")
     ap.add_argument("--max-pages", type=int, default=200)
     args = ap.parse_args(argv)
-    blocks, meta = mt.load_material(args.input, args.max_pages)
+    if bool(args.input) == bool(args.corpus):
+        ap.error("choose --input or --corpus")
+    if args.corpus:
+        import corpus
+        loaded = corpus.load(args.corpus)
+        if loaded is None:
+            ap.error("corpus-manifest.json missing")
+        blocks, meta, _issues = loaded
+    else:
+        blocks, meta = mt.load_material(args.input, args.max_pages)
     graph = extract(blocks, meta)
     data = dump(graph, args.out, meta)
     types = {}

@@ -36,7 +36,7 @@ import layout as ly                                     # noqa: E402
 import tables as tb                                     # noqa: E402
 import lib_common as lc                                 # noqa: E402
 
-SKILL_VERSION = "1.0.0"
+SKILL_VERSION = "1.1.0"
 MAX_TEXT_CHARS = 40000
 
 SENT_SPLIT = re.compile(r"(?<=[。！？!?；;])")
@@ -44,6 +44,14 @@ SENT_SPLIT = re.compile(r"(?<=[。！？!?；;])")
 
 def sha1(text):
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 # ------------------------------------------------------------------ sources
@@ -54,16 +62,12 @@ def read_pdf(path, max_pages):
     pages = []
     tables = []
     for page in doc.pages:
-        found, claimed = tb.detect(page)
+        # Reserve independently recognised captions before table detection.
+        probe = ly.build_lines(page)
+        caption_runs = {id(r) for line in probe if ly.caption_confidence(line.text)
+                        for r in line.runs}
+        found, claimed = tb.detect(page, banned=caption_runs)
         tables.extend(found)
-        if claimed:
-            # a caption sitting on a table border is prose, not a cell
-            probe = ly.build_lines(page)
-            for line in probe:
-                if ly.CAPTION_RE.match(line.text) and any(
-                        id(r) in claimed for r in line.runs):
-                    for r in line.runs:
-                        claimed.discard(id(r))
         pages.append({
             "index": page.index,
             "width": round(page.width, 1),
@@ -71,6 +75,7 @@ def read_pdf(path, max_pages):
             "rotate": page.rotate,
             "lines": ly.build_lines(page, skip_ids=claimed),
             "notes": list(page.notes),
+            "source_chars": sum(len(re.sub(r"\s+", "", r.text)) for r in page.runs),
         })
     return {
         "kind": "pdf",
@@ -81,6 +86,7 @@ def read_pdf(path, max_pages):
         "source_chars": sum(len(re.sub(r"\s+", "", r.text))
                             for pg in doc.pages for r in pg.runs),
         "pages_total": len(doc.pages),
+        "pages_available": getattr(doc, "pages_available", len(doc.pages)),
     }
 
 
@@ -131,26 +137,25 @@ def build_sections(paras):
     current = {"id": "s0", "level": 0, "heading": "", "page": 1,
                "paragraphs": []}
     sections.append(current)
-    counters = {}
     for p in paras:
         if p["role"] == "heading":
             lvl = max(1, min(int(p["level"] or 1), 6))
-            counters[lvl] = counters.get(lvl, 0) + 1
-            for deeper in [k for k in counters if k > lvl]:
-                del counters[deeper]
-            num = ".".join(str(counters[k]) for k in sorted(counters))
+            raw_number = re.match(r"^\s*(\d{1,2}(?:\.\d{1,2}){0,3})(?=[、.\s])", p["text"])
+            num = raw_number.group(1) if raw_number else ""
             current = {"id": "s%d" % len(sections), "level": lvl,
                        "heading": p["text"], "number": num, "page": p["page"],
+                       "heading_span": [p["span"]["start"], p["span"]["end"]],
                        "paragraphs": []}
             sections.append(current)
             continue
         if p["role"] == "title":
             sections[0]["title"] = p["text"]
             continue
-        kind = p["role"] if p["role"] in ("caption", "reference", "footnote") else "body"
+        kind = p["role"] if p["role"] in ("caption", "reference", "footnote", "formula") else "body"
         current["paragraphs"].append({
             "kind": kind, "text": p["text"], "page": p["page"],
             "x0": p["x0"], "x1": p["x1"], "y": p["y"],
+            "baselines": p["baselines"],
             "span": p.get("span")})
     return sections
 
@@ -170,8 +175,10 @@ def collect_captions(sections):
             label = (m.group(1) if m else "").strip()
             kind = "table" if re.match(r"^(表|附表|Table|Tab)", label) else "figure"
             entry = {"kind": kind, "label": label, "text": text,
-                     "page": para["page"], "confidence": conf}
-            key = label or text[:24]
+                     "page": para["page"], "confidence": conf,
+                     "span": [para["span"]["start"], para["span"]["end"]],
+                     "baselines": para["baselines"]}
+            key = (para["page"], label, text)
             prev = best.get(key)
             if prev is None:
                 best[key] = entry
@@ -211,6 +218,8 @@ def collect_references(sections, paras=None):
                 doi = ly.DOI_RE.search(text)
                 year = ly.YEAR_RE.search(text)
                 refs.append({"raw": text, "page": para["page"],
+                             "span": [para["span"]["start"], para["span"]["end"]],
+                             "baselines": para["baselines"],
                              "doi": doi.group(0).rstrip(".") if doi else "",
                              "year": year.group(0) if year else ""})
     if not refs and paras:
@@ -221,6 +230,8 @@ def collect_references(sections, paras=None):
                 doi = ly.DOI_RE.search(text)
                 year = ly.YEAR_RE.search(text)
                 refs.append({"raw": text, "page": p["page"],
+                             "span": [p["span"]["start"], p["span"]["end"]],
+                             "baselines": p["baselines"],
                              "doi": doi.group(0).rstrip(".") if doi else "",
                              "year": year.group(0) if year else "",
                              "section": "unlabelled"})
@@ -253,26 +264,27 @@ def build_full_text(paras, tables=None):
     cursor = 0
     spans = []
     t_spans = {}
-    for page in order:
+    for page in sorted(order):
         marker = "\n\n<!-- page %d -->\n\n" % page
         buf.append(marker)
         cursor += len(marker)
+        pending = sorted(by_page[page]["tables"], key=lambda t: (-t["bbox"][1], t["bbox"][0]))
+        stream = []
         for p in by_page[page]["paras"]:
-            text = p["text"]
-            spans.append({"start": cursor, "end": cursor + len(text),
-                          "page": page, "sha1": sha1(text)})
-            buf.append(text)
-            cursor += len(text)
-            buf.append("\n\n")
-            cursor += 2
-        for t in by_page[page]["tables"]:
-            block = _table_block(t)
-            t_spans[id(t)] = {"start": cursor, "end": cursor + len(block),
-                              "page": page, "sha1": sha1(block)}
-            buf.append(block)
-            cursor += len(block)
-            buf.append("\n\n")
-            cursor += 2
+            while pending and p["y"] < pending[0]["bbox"][1]:
+                stream.append(("table", pending.pop(0)))
+            stream.append(("para", p))
+        stream.extend(("table", t) for t in pending)
+        for kind, obj in stream:
+            block = _table_block(obj) if kind == "table" else obj["text"]
+            span = {"start": cursor, "end": cursor + len(block),
+                    "page": page, "sha1": sha1(block)}
+            if kind == "table":
+                t_spans[id(obj)] = span
+            else:
+                spans.append(span)
+            buf.extend([block, "\n\n"])
+            cursor += len(block) + 2
     return "".join(buf), spans, t_spans
 
 
@@ -280,9 +292,11 @@ def _table_block(table):
     head = "<!-- table p%d %dx%d -->\n" % (table["page"], table["n_rows"],
                                            table["n_cols"])
     rows = []
-    for row in table["rows"]:
+    for index, row in enumerate(table["rows"]):
         cells = [c.replace("|", "\\|") for c in row]
         rows.append("| " + " | ".join(cells) + " |")
+        if index == 0:
+            rows.append("| " + " | ".join("---" for _ in row) + " |")
     return head + "\n".join(rows)
 
 
@@ -327,6 +341,7 @@ def check_spans(full_text, spans, paras, src, ordered_pages=None):
 # ------------------------------------------------------------------- driver
 
 def parse(path, max_pages=400):
+    source_sha = file_sha256(path)
     ext = os.path.splitext(path)[1].lower()
     if ext == ".pdf":
         src = read_pdf(path, max_pages)
@@ -334,6 +349,9 @@ def parse(path, max_pages=400):
         src = read_plain(path)
         for page in src["pages"]:
             page["runs"] = []
+    if source_sha != file_sha256(path):
+        raise ValueError("source file changed during reading")
+    src["sha256"] = source_sha
     paras, base, removed, gutters, tables, ordered_pages = assemble_document(src)
     full_text, spans, t_spans = build_full_text(paras, tables)
     for para, span in zip(paras, spans):
@@ -341,7 +359,8 @@ def parse(path, max_pages=400):
     sections = build_sections(paras)
     captions = collect_captions(sections)
     references = collect_references(sections, paras)
-    for t in tables:
+    for i, t in enumerate(tables, 1):
+        t["id"] = "table-%d" % i
         span = t_spans.get(id(t))
         if span:
             t["span"] = [span["start"], span["end"]]
@@ -356,13 +375,14 @@ def parse(path, max_pages=400):
 
 def coverage_report(parsed, src):
     pages = src["pages"]
-    body_only = re.sub(r"<!--.*?-->", "", parsed["full_text"])
+    body_only = "\n".join([p["text"] for p in parsed["paras"]] +
+                         [c for table in parsed["tables"] for row in table["rows"] for c in row])
     chars = len(body_only)
     solid = len(re.sub(r"\s+", "", body_only))
     empty = []
     for page in pages:
-        n = sum(len(l.text) for l in page["lines"])
-        if n < 30:
+        n = page.get("source_chars", sum(len(l.text) for l in page["lines"]))
+        if n == 0:
             empty.append({"page": page["index"], "chars": n})
     per_page = chars / float(max(1, len(pages)))
     status = "success"
@@ -374,14 +394,16 @@ def coverage_report(parsed, src):
         reasons.append("平均每页可读字符仅 %.0f，正文可能不存在文本层" % per_page)
     unreadable = [e["page"] for e in empty]
     if unreadable:
-        if len(unreadable) * 2 >= len(pages):
-            status = "partial"
+        status = "partial"
         reasons.append("第 %s 页几乎无可读文本，需人工确认（扫描件或图片页）"
                        % _ranges(unreadable))
     if parsed["issues"]:
         status = "partial"
         reasons.append("自检发现 %d 处跨度/页码不一致，已列在 integrity 中"
                        % len(parsed["issues"]))
+    if src.get("pages_available", len(pages)) > len(pages):
+        status = "partial"
+        reasons.append("仅处理前 %d 页，源文件共有 %d 页" % (len(pages), src["pages_available"]))
     src_chars = src.get("source_chars") or 0
     # margin text is removed on purpose, so it must not count as loss
     removed_chars = sum(len(re.sub(r"\s+", "", m.get("text", "")))
@@ -431,10 +453,9 @@ def build_result(path, parsed, cov, case_id=None):
     for sec in sections:
         paras = []
         for para in sec["paragraphs"]:
-            if para["kind"] != "body":
-                continue
-            paras.append({"kind": "body", "text": para["text"],
+            paras.append({"kind": para["kind"], "text": para["text"],
                           "page": para["page"],
+                          "baselines": para["baselines"],
                           "bbox": [round(para["x0"], 1), round(para["y"], 1),
                                    round(para["x1"], 1)],
                           "span": [para["span"]["start"], para["span"]["end"]]
@@ -443,13 +464,16 @@ def build_result(path, parsed, cov, case_id=None):
             continue
         body_sections.append({"id": sec["id"], "level": sec["level"],
                               "heading": sec.get("heading", ""),
+                              "heading_span": sec.get("heading_span"),
                               "number": sec.get("number", ""),
                               "page": sec["page"], "paragraphs": paras})
     result = {
-        "case_id": case_id or os.path.splitext(os.path.basename(path))[0],
+        "case_id": case_id if case_id is not None else os.path.splitext(os.path.basename(path))[0],
         "skill": {"name": "paper-layout-reader", "version": SKILL_VERSION},
         "input": {"path": os.path.basename(path), "kind": src["kind"],
                   "pages": cov["pages"],
+                  "pages_available": src.get("pages_available", cov["pages"]),
+                  "sha256": src["sha256"],
                   "encrypted": src["encrypted"],
                   "doc_notes": src["doc_notes"]},
         "status": cov["status"],
@@ -466,8 +490,13 @@ def build_result(path, parsed, cov, case_id=None):
         },
         "sections": body_sections,
         "captions": parsed["captions"],
+        "sources": [{"path": os.path.basename(path), "sha256": src["sha256"],
+                     "pages": cov["pages"]}],
+        "change_log": [{"action": "extract", "note": "输出为对原文件的版面解析，原文件不改动。"}],
         "tables": parsed["tables"],
         "references": parsed["references"],
+        "formulas": [p for sec in body_sections for p in sec["paragraphs"] if p["kind"] == "formula"],
+        "footnotes": [p for sec in body_sections for p in sec["paragraphs"] if p["kind"] == "footnote"],
         "removed_margins": parsed["removed"][:40],
         "unreadable_pages": [e["page"] for e in cov["empty_pages"]],
         "uncertainty": _uncertainty(parsed, cov),
@@ -510,6 +539,10 @@ def _uncertainty(parsed, cov):
     if parsed["issues"]:
         items.append({"kind": "integrity",
                       "note": "存在跨度校验不一致，引用这些段前请核对页码"})
+    total = parsed["src"].get("pages_available", cov["pages"])
+    if total > cov["pages"]:
+        items.append({"kind": "unprocessed_pages", "range": [cov["pages"]+1, total],
+                      "note": "达到页数上限；这些页面尚未处理，不代表缺少文本层。"})
     if not items:
         items.append({"kind": "none", "note": "未发现需要标注的不确定项"})
     return items
@@ -526,6 +559,7 @@ def write_outputs(path, parsed, result, out_dir):
     with io.open(bj, "w", encoding="utf-8", newline="\n") as fh:
         for p in parsed["paras"]:
             row = {"page": p["page"], "role": p["role"], "level": p["level"],
+                   "baselines": p["baselines"],
                    "text": p["text"], "span": p["span"]}
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     files.append(bj)

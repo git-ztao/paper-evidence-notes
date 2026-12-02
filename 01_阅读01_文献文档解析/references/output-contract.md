@@ -34,7 +34,8 @@
 | `margin_chars` | 被判定为页眉页脚、已剔除的字符数 |
 | `text_ratio` | `成文非空白字符 ÷ (原文字形字符 − margin_chars)` |
 
-`text_ratio` 略大于 1 属正常（表格 Markdown 的 `|` 与分隔符不计入原文）。
+`text_ratio` 的分子不包含 Markdown 格线。抽取器不认识的字形不在分母里，
+相近的比率也可能掩盖丢失或重复，必须回看关键原页。
 **低于 0.9 会直接把 status 降为 `partial`** 并在 `status_reason` 里写明——
 这是"漏行、丢段"的自动报警，而不是靠人眼发现。
 
@@ -44,7 +45,7 @@
 
 1. 页数为 0 → `error`；
 2. 平均每页可读字符 < 40 → `partial`（多半没有文本层）；
-3. 半页以上的页近乎无字 → `partial`；
+3. 有无文本层的页或达到页数上限 → `partial`，区分已检查无字与尚未处理；
 4. 跨度自检有不一致 → `partial`；
 5. 其余 → `success`。
 
@@ -66,7 +67,7 @@
 ```
 
 - `number` 用**原文编号**，不重新计数；无编号的标题为空串。
-- `bbox` 是 `[x0, y, x1]`，y 为 PDF 坐标（原点左下，向上为正），用于 `inspect.py` 定位。
+- `bbox` 是 `[x0, y, x1]`，y 为 PDF 坐标（原点左下，向上为正），用于 `inspect_page.py` 定位。
 - `span` 是在 `full_text.md` 里的字符区间：`full_text[span[0]:span[1]] == text`，
   `verify.py` 会逐块重切验证。
 
@@ -79,8 +80,15 @@
  "span": [7079, 7626]}
 ```
 
-`confidence`：行数 ≥ 3 且列数 ≥ 3 且填充率 ≥ 2×行数 → `high`，否则 `medium`。
-`medium` 时每个数值都要 `inspect.py --tables` 复核。
+`method=vector_rules` 使用闭合矢量边界，`method=text_corridors` 是无边线的几何候选。
+`cells[]` 含 `row` / `column`（从 1 开始）、`rowspan` / `colspan`、`text`、
+`bbox = [left,top,right,bottom]`（原点左下，y 向上）、`ink_bbox` 和 `source_runs[]`。
+合并格只在格子的左上角存值，覆到的位置在 `rows` 中为空。完整锚点为原文件
+SHA-256、物理页、表格坐标和行列。段落另带每行 `baselines`。
+
+Harbor 多源写入 `documents/001/` 等子目录，避免同名材料相互覆盖。入口把可映射字段
+写到顶层；无法仅靠解析完成的契约字段显式标未完成，Agent 须从实物补齐。
+封闭契约优先保留声明字段；按实际需要在允许的侧车保留调试结构。
 
 ## uncertainty
 

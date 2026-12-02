@@ -33,17 +33,25 @@ def load(path):
 
 
 def resolve(by_key, by_id, name):
+    if name in by_id:
+        return by_id[name]
+    scope, sep, requested = name.partition("::")
+    if not sep:
+        scope, requested = "", name
+    if scope:
+        by_id = {k: n for k, n in by_id.items() if n.get("scope_source_id") == scope
+                 or any(e.get("source_id", e.get("doc")) == scope for e in n["evidence"])}
+        by_key = {n["key"]: n for n in by_id.values()}
+    name = requested
     key = name.strip().lower()
     for candidate in (name, key):
         node = by_key.get(candidate.replace("-", "").replace(" ", ""))
         if node:
             return node
     lowered = name.lower()
-    for node in by_id.values():
-        if lowered in [a.lower() for a in node.get("aliases", [])] or \
-                lowered == node["name"].lower():
-            return node
-    return None
+    matches = [node for node in by_id.values()
+               if lowered in [a.lower() for a in node.get("aliases", [])] or lowered == node["name"].lower()]
+    return matches[0] if len(matches) == 1 else None
 
 
 def neighbors(data, by_id, node, depth=1):
@@ -56,13 +64,16 @@ def neighbors(data, by_id, node, depth=1):
         target = by_id.get(other)
         if target:
             nodes[other] = target
-        rels.append({"type": edge["type"],
+        rels.append({"id": edge["id"], "type": edge["type"],
                      "direction": "out" if edge["src"] == node["id"] else "in",
                      "other": target["name"] if target else other,
-                     "strength": edge["strength"], "evidence": edge["evidence"]})
+                     "strength": edge["strength"], "condition": edge.get("condition"),
+                     "source_id": edge.get("source_id"), "attribution": edge.get("attribution"),
+                     "evidence": edge["evidence"]})
     return {"query": "neighbors", "node": node["name"],
-            "answered": bool(rels),
-            "nodes": [{"name": n["name"], "type": n["type"],
+            "answered": any(r["strength"] == "direct" for r in rels),
+            "nodes": [{"id": n["id"], "name": n["name"], "type": n["type"],
+                       "scope_source_id": n.get("scope_source_id"),
                        "evidence": n["evidence"][:2]} for n in nodes.values()],
             "relations": rels,
             "note": "" if rels else "该节点在图谱中没有关系，可能是单篇里的一句话"}
@@ -82,27 +93,22 @@ def metrics(data, by_id, node):
         for measure in other.get("measurements", []):
             if measure.get("subject_key") == node["key"] and \
                     measure.get("scope", "subject") == "subject":
-                bound.append({"metric": other["name"], "value": measure["value"],
-                              "unit": measure["unit"],
-                              "scope": measure.get("scope", "subject"),
-                              "doc": measure["doc"], "page": measure["page"],
-                              "quote": measure.get("quote", "")[:200]})
+                bound.append({**measure, "metric": other["name"], "evidence": [dict(measure)]})
     loose = []
-    seen = {(b["metric"], b["value"]) for b in bound}
+    seen = {(b["metric"], b["value"], b["doc"], b.get("paragraph_id"), b.get("offset")) for b in bound}
     for other in data["nodes"]:
         if other["type"] != "metric":
             continue
         for value in other.get("values", []):
-            if (other["name"], value["value"]) in seen:
+            if (other["name"], value["value"], value["doc"], value.get("paragraph_id"), value.get("offset")) in seen:
                 continue
             quote = value.get("quote", "")
+            if node.get("scope_source_id") and value["doc"] != node["scope_source_id"]:
+                continue
             if node["name"] in quote or any(a in quote for a in node["aliases"]):
-                loose.append({"metric": other["name"], "value": value["value"],
-                              "unit": value["unit"], "scope": "sentence",
-                              "doc": value["doc"], "page": value["page"],
-                              "quote": quote[:200]})
+                loose.append({**value, "metric": other["name"], "scope": "sentence", "evidence": [dict(value)]})
     hits = bound + loose
-    return {"query": "metrics", "node": node["name"], "answered": bool(hits),
+    return {"query": "metrics", "node": node["name"], "answered": bool(bound),
             "values": hits,
             "note": "" if hits else "原文未给出该对象的指标数值",
             "context_note": ("同一句中出现但主语不是该对象的数值，已单独标注"
@@ -112,26 +118,30 @@ def metrics(data, by_id, node):
 def conflicts(data, by_id):
     pairs = {}
     for edge in data["edges"]:
-        if edge["type"] != "outperforms":
+        if edge["type"] != "outperforms" or edge.get("strength") != "direct":
             continue
         a, b = edge["src"], edge["dst"]
-        key = tuple(sorted((a, b)))
+        key = tuple(sorted((by_id[a]["name"].casefold(), by_id[b]["name"].casefold())))
         pairs.setdefault(key, []).append(edge)
     out = []
     for key, edges in pairs.items():
-        if len(edges) > 1 and {e["src"] for e in edges} == set(key):
-            out.append({"a": by_id[key[0]]["name"], "b": by_id[key[1]]["name"],
-                        "edges": [{"type": e["type"], "src_name": e["src_name"],
-                                   "dst_name": e["dst_name"],
-                                   "evidence": e["evidence"]} for e in edges],
-                        "note": "两篇文献给出方向相反的优劣结论，须并列呈现"})
-    return {"query": "conflicts", "answered": True, "conflicts": out,
-            "note": "" if out else "未发现方向相反的优劣关系"}
+        if len(edges) > 1 and {e["src_name"].casefold() for e in edges} == set(key):
+            cross = any(a.get("source_id") != b.get("source_id")
+                        and a["src_name"].casefold() == b["dst_name"].casefold()
+                        for a in edges for b in edges)
+            out.append({"a": edges[0]["src_name"], "b": edges[0]["dst_name"],
+                        "edges": edges, "classification": "opposite_direction_candidate",
+                        "cross_source": cross, "comparable_conditions": "unverified",
+                        "note": "字面方向不同；对象身份、指标、样本和条件尚未证明可比，不能判为研究矛盾"})
+    return {"query": "conflicts", "answered": bool(out), "conflicts": out,
+            "note": "" if out else "未检出可供核查的反向比较；不证明没有冲突"}
 
 
 def path(data, by_id, src, dst, max_depth=3):
     adj = {}
     for edge in data["edges"]:
+        if edge.get("strength") != "direct":
+            continue
         adj.setdefault(edge["src"], []).append((edge["dst"], edge))
         adj.setdefault(edge["dst"], []).append((edge["src"], edge))
     queue = [(src["id"], [])]
@@ -142,7 +152,9 @@ def path(data, by_id, src, dst, max_depth=3):
             return {"query": "path", "from": src["name"], "to": dst["name"],
                     "answered": True,
                     "hops": [{"from": by_id[a]["name"], "to": by_id[b]["name"],
-                              "type": e["type"], "evidence": e["evidence"]}
+                              "edge_id": e["id"], "type": e["type"], "condition": e.get("condition"),
+                              "traversal": "forward" if e["src"] == a else "reverse",
+                              "evidence": e["evidence"]}
                              for (a, b, e) in trail]}
         if len(trail) >= max_depth:
             continue
@@ -170,9 +182,9 @@ def ask(data, by_key, by_id, query):
     result = neighbors(data, by_id, primary)
     related = [n["name"] for n in nodes[1:]]
     if related:
-        result["relations"] = [r for r in result["relations"]
-                               if r["other"] in related] or result["relations"]
-    return {"query": "ask", "question": query, "answered": result["answered"],
+        result["relations"] = [r for r in result["relations"] if r["other"] in related]
+    return {"query": "ask", "question": query, "answered": any(r["strength"] == "direct" for r in result["relations"])
+            and not missing,
             "anchored_on": primary["name"], "missing_terms": missing,
             "nodes": result["nodes"], "relations": result["relations"],
             "note": ("缺少证据支持的术语：%s" % "、".join(missing)) if missing else ""}
@@ -235,30 +247,28 @@ def _render(result):
     if result.get("node"):
         lines.append("node=%s" % result["node"])
     for node in result.get("nodes", []):
-        pages = ", ".join("p%s/%s" % (e["page"], e["doc"])
-                          for e in node.get("evidence", [])[:2])
+        pages = ", ".join(mt.evidence_location(e) for e in node.get("evidence", [])[:2])
         lines.append("  [%s] %s   (%s)" % (node["type"], node["name"], pages))
     for rel in result.get("relations", []):
         ev = rel["evidence"][0] if rel["evidence"] else {}
-        lines.append("  %s -%s-> %s  [%s] %s p%s"
+        lines.append("  %s -%s-> %s  [%s] %s"
                      % ("·" if rel["direction"] == "in" else "",
                         rel["type"], rel["other"], rel["strength"],
-                        (ev.get("doc") or ""), ev.get("page")))
+                        mt.evidence_location(ev)))
         if ev.get("quote"):
             lines.append("      “%s”" % ev["quote"][:110])
     for value in result.get("values", []):
-        lines.append("  %s = %s%s   (%s p%s)%s"
+        lines.append("  %s = %s%s   (%s)%s"
                      % (value["metric"], value["value"], value["unit"],
-                        value["doc"], value["page"],
+                        mt.evidence_location(value),
                         "" if value.get("scope") == "subject"
                         else "  [同句上下文，主语待核]"))
     for conflict in result.get("conflicts", []):
         lines.append("  conflict: %s <> %s" % (conflict["a"], conflict["b"]))
         for edge in conflict["edges"]:
             ev = edge["evidence"][0]
-            lines.append("      %s→%s  %s p%s “%s”"
-                         % (edge["src_name"], edge["dst_name"], ev["doc"],
-                            ev["page"], ev["quote"][:90]))
+            lines.append("      %s→%s  %s “%s”"
+                         % (edge["src_name"], edge["dst_name"], mt.evidence_location(ev), ev["quote"][:90]))
     for hop in result.get("hops", []):
         lines.append("  %s -%s-> %s" % (hop["from"], hop["type"], hop["to"]))
     if result.get("note"):

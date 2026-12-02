@@ -4,8 +4,8 @@ Used when a document reads wrong and the cause is not obvious: which lines,
 which column each line landed in, how many cells a line breaks into, and what
 role each line was given. Read-only, prints to stdout.
 
-    python inspect.py --input paper.pdf --page 7
-    python inspect.py --input paper.pdf --page 7 --cells
+    python inspect_page.py --input paper.pdf --page 7
+    python inspect_page.py --input paper.pdf --page 7 --cells
 """
 
 import argparse
@@ -35,22 +35,26 @@ def main(argv=None):
         return 2
     import pdfread
     doc = pdfread.PDFDocument(args.input)
-    if not doc.notes:
-        pass
     pages = doc.pages
     if not 1 <= args.page <= len(pages):
         sys.stderr.write("page %d out of range 1..%d\n" % (args.page, len(pages)))
         return 2
     page = pages[args.page - 1]
-    found, claimed = tb.detect(page)
+    raw = ly.build_lines(page)
+    banned = {id(r) for line in raw if ly.caption_confidence(line.text) for r in line.runs}
+    found, claimed = tb.detect(page, banned=banned)
     if args.tables:
         out0 = io.StringIO()
         out0.write("tables: %d (runs claimed: %d)\n" % (len(found), len(claimed)))
         for t in found:
-            out0.write("  %dx%d %s bbox=%s\n" % (t["n_rows"], t["n_cols"],
-                                                  t["confidence"], t["bbox"]))
+            out0.write("  %dx%d %s %s bbox=%s\n" % (t["n_rows"], t["n_cols"],
+                                  t["method"], t["confidence"], t["bbox"]))
             for row in t["rows"][:6]:
                 out0.write("    %s\n" % row)
+            for cell in t["cells"][:args.max]:
+                out0.write("    R%dC%d %dx%d %s %r\n" %
+                           (cell["row"], cell["column"], cell["rowspan"], cell["colspan"],
+                            cell["bbox"], cell["text"]))
         sys.stdout.write(out0.getvalue())
     lines = ly.build_lines(page, skip_ids=claimed)
     ordered, gutter = ly.order_lines(lines, page.width)

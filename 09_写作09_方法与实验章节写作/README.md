@@ -1,9 +1,8 @@
 # methods-section-writer ｜ 方法与实验章节写作
 
-从配置、日志与记录写"方法与实验"章节：先把底稿抽成**带来源（文件:行号）的事实清单**，
-再生成章节骨架，最后用脚本校验草稿——每个数值都必须能在底稿里找到。
+版本 1.1.0。从配置、日志与记录写方法与实验章节：先抽取带原件定位的候选事实，再由 Agent 生成可编辑稿；末端检查关键量值是否来自对应的实验阶段、参数和直接来源。
 
-适配 2026 玻尔高校挑战赛 · 郑大分站赛第一期「写作09｜方法与实验章节写作」。
+适配 2026 玻尔高校挑战赛 · 郑大分站赛第一期「写作09｜方法与实验章节写作」(`product-arena-05-64faa4a2`)。
 
 ## 它解决什么
 
@@ -24,19 +23,33 @@ python scripts/plan_sections.py --facts out/facts.json --out out
 python scripts/check_draft.py   --draft draft.md --facts out/facts.json
 ```
 
-评测环境：`python scripts/harness_entry.py`（`/input` → `/app/output`）。
-输入里有草稿则校验，没有则生成 `skeleton.md` + `params.csv`。
+正式工作流见 [SKILL.md](SKILL.md)。先生成 `skeleton.md`、`params.csv` 和 `facts.json`，再用 [逐行证据计划](references/evidence-workflow.md) 写实际章节并复核：
+
+```sh
+python -B scripts/harness_entry.py --input CASE --draft WORK/chapter.md --evidence-plan WORK/evidence-plan.json --out OUTPUT
+```
+
+准备阶段只交付事实表和骨架，状态为部分完成。完成的 `methods-and-experiments.md` 和 `evidence-map.json` 可编辑、可逐行回放。不执行记录中的复现命令。
 
 ## 验证情况
 
-```
-tests/selftest.py      24/24 passed  好草稿 PASS、坏草稿七类问题全部命中、可复现
-tests/negative_test.py 11/11 passed  缺底稿/缺草稿/坏格式/伪引用/空事实全被拒
-scripts/audit.py       PASS
+包内 `examples/` 可直接复跑旧版初筛（均为合成材料）：
+
+```bash
+python scripts/facts.py       --input examples/config.yaml examples/train.log --out out
+python scripts/check_draft.py --draft examples/draft_good.md --facts out/facts.json   # PASS
+python scripts/check_draft.py --draft examples/draft_bad.md  --facts out/facts.json   # FAIL
 ```
 
-坏草稿的七类问题各有独立见证：编造学习率、漏种子、版本漂移、缺运行命令、
-限制套话、比较句无基线、无来源标记。
+旧版初筛只能发现全局事实池的可疑值，不能放行稿件；新版用实际引文定位、阶段和用途核对交换数字、错表格行、未证实的显著性等情况。示例好草稿的未证实限制仍需作者核对，不是正式通过记录。
+
+## 同类实现与采用的方法
+
+- [K-Dense Scientific Writing](https://github.com/K-Dense-AI/scientific-agent-skills/blob/main/skills/scientific-writing/SKILL.md)：借鉴先建立证据大纲、再写作的次序；本包增加逐行原件引文回放和手稿 SHA-256。
+- [ML-EDA Artifact Evaluation Checklist](https://github.com/ml-eda/artifact-evaluation/blob/main/checklist.md)：借鉴为关键结果分别记录命令、目标指标与验证方式；只汇报实际提供的命令和运行证据，不把“有命令”冒充已经复跑。
+- [Aipoch Method Writing](https://github.com/aipoch/medical-research-skills/blob/main/scientific-skills/Academic%20Writing/method-writing/SKILL.md)：借鉴分步骤、用同一技术口径记录单位和条件；将任务不适用与数据缺失分开。
+
+本实现未复制上述项目源码，不以它们作为运行依赖。
 
 ## 已知边界
 
@@ -44,7 +57,7 @@ scripts/audit.py       PASS
   需先导出为 csv。
 - 数字识别会跳过与字母粘连的串（`A100-80G`、`mAP50_95`、`v2017`），因此这些名字里的
   数字不参与"是否有依据"的判断——它们本来就不是测量值。
-- 限制条件中的自定义边界只给 `warn`，因为那属于作者判断，底稿不可能有。
+- 正式证据复核要求有数值边界的限制同样能定位原证据。作者判断与实际测量分开标注。
 - 不生成实验数据、不补做实验；材料缺就标"待作者确认"。
 
 详见 `references/check-codes.md`、`references/section-guide.md`。

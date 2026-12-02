@@ -1,13 +1,13 @@
 # 输出样例（示例，非正式答案）
 
-> **这是示例。** 语料是 `tests/fixtures/` 下两份为测试编写的短文，不是赛事案例，
+> **这是示例。** 语料是 `examples/` 下两份为演示编写的虚构短文，不是赛事案例，
 > 也不是任何论文的结论。数值仅用于说明字段用法。
 
 ## 命令
 
 ```bash
-python scripts/kg_extract.py  --input tests/fixtures/paper_a.md tests/fixtures/paper_b.md --out out
-python scripts/kg_validate.py --graph out/graph.json --input tests/fixtures/paper_a.md tests/fixtures/paper_b.md
+python scripts/kg_extract.py  --input examples/paper_a.md examples/paper_b.md --out out
+python scripts/kg_validate.py --graph out/graph.json --input examples/paper_a.md examples/paper_b.md
 python scripts/kg_query.py    --graph out/graph.json conflicts
 ```
 

@@ -16,8 +16,8 @@ commands:
     run: python scripts/verify.py --input {input} --out {out}
   - name: inspect_page
     run: python scripts/inspect.py --input {input} --page {page} --tables
-  - name: audit_package
-    run: python scripts/audit.py --package .
+  - name: make_sample
+    run: python examples/make_sample.py --out examples/demo.pdf
 artifacts:
   - out/result.json
   - out/full_text.md

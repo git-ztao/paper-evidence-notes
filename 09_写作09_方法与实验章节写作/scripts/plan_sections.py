@@ -48,7 +48,8 @@ def load(path):
 
 def fmt_fact(fact):
     text = fact["raw"]
-    where = "%s:%s" % (fact["source"]["file"], fact["source"]["line"] or "—")
+    source = fact["source"]
+    where = "%s%s" % (source["file"], "#" + source["pointer"] if "pointer" in source else ":" + str(source["line"]))
     mark = "（作者确认）" if fact["status"] == "confirmed" else ""
     return "- %s = %s%s  `[%s]`" % (fact["key"], text, mark, where)
 
@@ -99,13 +100,14 @@ def build(payload):
 
 
 def params_csv(facts):
-    rows = [["参数", "取值", "单位", "类别", "来源文件", "来源行", "状态", "原文"]]
+    rows = [["参数", "取值", "单位", "类别", "来源文件", "来源行", "状态", "原文", "JSON Pointer", "列名"]]
     for fact in facts:
         if fact["value"] is None:
             continue
         rows.append([fact["key"], fact["raw"], fact["unit"], fact["category"],
                      fact["source"]["file"], fact["source"]["line"],
-                     fact["status"], fact["quote"]])
+                     fact["status"], fact["quote"], fact["source"].get("pointer", ""),
+                     fact["source"].get("column", "")])
     return rows
 
 

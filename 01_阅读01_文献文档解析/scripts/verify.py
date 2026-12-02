@@ -76,6 +76,13 @@ def verify(input_path, out_dir):
     checks = []
     problems = []
 
+    import extract
+    declared_sha = (result.get("input") or {}).get("sha256")
+    actual_sha = extract.file_sha256(input_path)
+    checks.append({"name": "source_bytes", "ok": declared_sha == actual_sha})
+    if declared_sha != actual_sha:
+        problems.append({"type": "source_digest_mismatch"})
+
     blocks = int(result.get("integrity", {}).get("blocks") or 0)
     spans = 0
     bad_span = 0
@@ -106,7 +113,33 @@ def verify(input_path, out_dir):
     checks.append({"name": "full_text_sha1", "declared": declared,
                    "actual": actual, "ok": declared == actual})
 
-    hay, doc = page_haystack(input_path)
+    wanted_pages = (result.get("input") or {}).get("pages")
+    cap = wanted_pages if type(wanted_pages) is int and 0 < wanted_pages <= 10000 else 400
+    if declared_sha == actual_sha:
+        replay = extract.parse(input_path, max_pages=cap)
+        expected = extract.build_result(input_path, replay, extract.coverage_report(replay, replay["src"]),
+                                        case_id=result.get("case_id"))
+        for field in ("sections", "captions", "tables", "references", "formulas", "footnotes", "removed_margins",
+                      "unreadable_pages", "integrity", "coverage", "document"):
+            if result.get(field) != expected[field]:
+                problems.append({"type": "source_replay_mismatch", "field": field})
+        same_text = replay["full_text"] == full_text
+        checks.append({"name": "source_replayed_text", "ok": same_text})
+        if not same_text:
+            problems.append({"type": "source_replay_mismatch", "field": "full_text.md"})
+        try:
+            with io.open(os.path.join(out_dir, "blocks.jsonl"), encoding="utf-8") as inp:
+                exported = [json.loads(line) for line in inp]
+            expected_blocks = [{key: p[key] for key in ("page", "role", "level", "baselines", "text", "span")}
+                               for p in replay["paras"]]
+            ledger_ok = exported == expected_blocks
+        except (OSError, ValueError):
+            ledger_ok = False
+        checks.append({"name": "block_ledger_replay", "ok": ledger_ok})
+        if not ledger_ok:
+            problems.append({"type": "ledger_missing_or_modified"})
+
+    hay, doc = page_haystack(input_path, cap)
     miss = 0
     probed = 0
     for sec in result.get("sections", []):
@@ -164,7 +197,10 @@ def main(argv=None):
     if not os.path.exists(args.input):
         sys.stderr.write("input not found: %s\n" % args.input)
         return 2
-    report = verify(args.input, args.out)
+    try:
+        report = verify(args.input, args.out)
+    except (OSError, ValueError, TypeError, IndexError, KeyError) as exc:
+        report = {"ok": False, "error": str(exc), "checks": []}
     if args.json:
         sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=1) + "\n")
     else:

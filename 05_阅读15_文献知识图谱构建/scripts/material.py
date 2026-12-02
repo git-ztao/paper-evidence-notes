@@ -8,6 +8,7 @@ module produced.
 """
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -18,15 +19,19 @@ TEXT_EXT = (".txt", ".md", ".markdown", ".tex", ".csv", ".tsv", ".json",
 
 
 class Block(object):
-    __slots__ = ("doc", "page", "text", "start", "index", "kind")
+    __slots__ = ("doc", "page", "text", "start", "index", "kind", "location")
 
-    def __init__(self, doc, page, text, start, index, kind="body"):
+    def __init__(self, doc, page, text, start, index, kind="body", location=None):
         self.doc, self.page, self.text = doc, page, text
         self.start, self.index, self.kind = start, index, kind
+        self.location = location or {}
 
     def ref(self):
-        return {"doc": self.doc, "page": self.page, "offset": self.start,
-                "block": self.index}
+        ref = {"doc": self.doc, "source_id": self.doc, "offset": self.start,
+               "block": self.index, **self.location}
+        if self.page is not None:
+            ref["page"] = self.page
+        return ref
 
     def __repr__(self):
         return "Block(%s p%s #%d)" % (self.doc, self.page, self.index)
@@ -50,6 +55,7 @@ def blocks_from_text(doc, text):
     blocks = []
     cursor = 0
     index = 0
+    section = ""
     for para in re.split(r"\n\s*\n", text):
         stripped = para.strip()
         if not stripped:
@@ -61,7 +67,13 @@ def blocks_from_text(doc, text):
         for sentence, offset in _split_sentences(stripped):
             if not sentence.strip():
                 continue
-            blocks.append(Block(doc, 1, sentence.strip(), at + offset, index))
+            lead = len(sentence) - len(sentence.lstrip())
+            start = at + offset + lead
+            if sentence.lstrip().startswith("#"):
+                section = sentence.lstrip().lstrip("#").strip()
+            blocks.append(Block(doc, None, sentence.strip(), start, index,
+                                location={"line": text.count("\n", 0, start) + 1,
+                                          "section": section or None}))
             index += 1
         cursor = at + len(stripped)
     return blocks
@@ -80,7 +92,8 @@ def blocks_from_pdf(doc, path, max_pages=200):
         for sentence, offset in _split_sentences(text):
             if not sentence.strip():
                 continue
-            blocks.append(Block(doc, page.index, sentence.strip(), offset, index))
+            lead = len(sentence) - len(sentence.lstrip())
+            blocks.append(Block(doc, page.index, sentence.strip(), offset + lead, index))
             index += 1
     return blocks, list(parsed.notes)
 
@@ -115,6 +128,12 @@ def load_material(paths, max_pages=200):
         ext = os.path.splitext(path)[1].lower()
         entry = {"doc": doc, "path": path, "kind": ext.lstrip("."), "notes": []}
         try:
+            h = hashlib.sha256()
+            with open(path, "rb") as input_file:
+                for chunk in iter(lambda: input_file.read(128 * 1024), b""):
+                    h.update(chunk)
+            entry["asset_sha256"] = h.hexdigest()
+            entry["source_id"] = doc
             if ext == ".pdf":
                 found, notes = blocks_from_pdf(doc, path, max_pages)
                 entry["notes"] = notes
@@ -127,6 +146,8 @@ def load_material(paths, max_pages=200):
             entry["error"] = "%s: %s" % (type(exc).__name__, exc)
             found = []
         entry["blocks"] = len(found)
+        for row in found:
+            row.location.update(asset=os.path.basename(path), asset_sha256=entry.get("asset_sha256"))
         blocks.extend(found)
         meta.append(entry)
     return blocks, meta
@@ -136,6 +157,16 @@ def load_material(paths, max_pages=200):
 
 def norm_space(text):
     return re.sub(r"\s+", " ", text or "").strip()
+
+
+def evidence_location(ev):
+    if ev.get("paragraph_id"):
+        return "%s JATS %s" % (ev.get("source_id", ev.get("doc", "")), ev["paragraph_id"])
+    if ev.get("page") is not None:
+        return "%s PDF p%s" % (ev.get("doc", ""), ev["page"])
+    if ev.get("line") is not None:
+        return "%s line %s" % (ev.get("doc", ""), ev["line"])
+    return str(ev.get("doc") or "—")
 
 
 def read_json(path, default=None):
