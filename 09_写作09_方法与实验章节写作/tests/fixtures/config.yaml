@@ -1,0 +1,17 @@
+dataset:
+  name: COCO
+  version: v2017
+  split:
+    train: 118287
+    val: 5000
+train:
+  optimizer: SGD
+  lr: 0.01
+  batch_size: 64
+  epochs: 300
+  seed: 2024
+runtime:
+  gpu: A100-80G
+  torch: 2.1.0
+  cuda: "12.1"
+  command: python train.py --config config.yaml

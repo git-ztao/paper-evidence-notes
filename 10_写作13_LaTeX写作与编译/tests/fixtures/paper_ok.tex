@@ -1,0 +1,64 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{geometry}
+\usepackage{hyperref}
+
+\title{Detecting Small Objects with a Lightweight Backbone}
+\author{A. Author \and B. Author}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We study small-object detection under a fixed compute budget and report a
+modest but repeatable improvement over the baseline.
+\end{abstract}
+
+\noindent\textbf{Keywords:} object detection; small objects; efficiency
+
+\section{Introduction}\label{sec:intro}
+Detecting small objects is hard because the signal is weak. As shown in
+Figure~\ref{fig:pipeline} and Table~\ref{tab:main}, the gain is concentrated
+in the small-object regime~\cite{lin2017focal,redmon2018yolov3}.
+
+\section{Method}\label{sec:method}
+Our objective is
+\begin{equation}\label{eq:loss}
+  \mathcal{L} = \frac{1}{N}\sum_{i=1}^{N}\left(y_i - \hat{y}_i\right)^2 .
+\end{equation}
+We minimise Equation~\eqref{eq:loss} with SGD.
+
+\subsection{Backbone}\label{sec:backbone}
+The backbone has 3.2M parameters, a 12.5\% reduction over the baseline.
+
+\begin{figure}[htbp]
+  \centering
+  \rule{6cm}{3cm}
+  \caption{Pipeline overview.}\label{fig:pipeline}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Main results on the validation split.}\label{tab:main}
+  \begin{tabular}{lccc}
+    \toprule
+    Method & AP & AP-small & Latency (ms) \\
+    \midrule
+    Baseline & 51.2 & 33.4 & 12.0 \\
+    Ours     & 53.1 & 36.8 & 11.4 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}\label{sec:conclusion}
+Small-object gains are real but conditional on the input resolution, as
+discussed in Section~\ref{sec:method}.
+
+\bibliographystyle{plain}
+\bibliography{refs}
+
+\end{document}

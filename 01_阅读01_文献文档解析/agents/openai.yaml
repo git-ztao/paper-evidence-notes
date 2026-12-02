@@ -1,0 +1,28 @@
+name: paper-layout-reader
+version: 1.0.0
+description: >-
+  Parse research PDFs into a verifiable structure: reading order across
+  columns, running heads removed, section hierarchy, figure/table captions,
+  table cells, with a page and character span for every block.
+entry:
+  script: scripts/extract.py
+  args:
+    input: "{input}"
+    out: "{out}"
+commands:
+  - name: parse
+    run: python scripts/extract.py --input {input} --out {out}
+  - name: verify
+    run: python scripts/verify.py --input {input} --out {out}
+  - name: inspect_page
+    run: python scripts/inspect.py --input {input} --page {page} --tables
+  - name: audit_package
+    run: python scripts/audit.py --package .
+artifacts:
+  - out/result.json
+  - out/full_text.md
+  - out/blocks.jsonl
+requires:
+  python: ">=3.9"
+  packages: []
+  network: false

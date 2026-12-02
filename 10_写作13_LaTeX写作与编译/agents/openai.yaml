@@ -1,0 +1,34 @@
+name: latex-build-checker
+version: 1.0.0
+description: >-
+  Check and repair LaTeX source: locate the structural causes that break a build
+  (braces, environments, math mode, table columns, missing packages), resolve
+  cross-references and bibliography, plan the compile rounds, and report what a
+  revised manuscript silently changed.
+entry:
+  script: scripts/harness_entry.py
+  args:
+    input: "{input}"
+    out: "{out}"
+commands:
+  - name: scan
+    run: python scripts/texscan.py {tex}
+  - name: check
+    run: python scripts/texcheck.py {tex}
+  - name: build
+    run: python scripts/harness_entry.py --input {input} --out {out} --engine {engine}
+  - name: audit
+    run: python scripts/audit.py --package .
+artifacts:
+  - out/result.json
+  - out/diagnostics.json
+  - out/diagnostics.md
+  - out/label_map.json
+  - out/reproduce.md
+  - out/reproduce.json
+requires:
+  python: ">=3.9"
+  packages: []
+  network: false
+  optional:
+    - latexmk|pdflatex|xelatex|lualatex   # enables live compile; static analysis works without

@@ -1,0 +1,29 @@
+name: paper-knowledge-graph
+version: 1.0.0
+description: >-
+  Build an evidence-bound knowledge graph from research papers: entities and
+  relations only when both ends share one source sentence, conservative alias
+  merging, and every node/edge traceable to page and quote.
+entry:
+  script: scripts/harness_entry.py
+  args:
+    input: "{input}"
+    out: "{out}"
+commands:
+  - name: build
+    run: python scripts/kg_extract.py --input {input} --out {out}
+  - name: validate
+    run: python scripts/kg_validate.py --graph {out}/graph.json --input {input}
+  - name: conflicts
+    run: python scripts/kg_query.py --graph {out}/graph.json conflicts
+  - name: export
+    run: python scripts/kg_export.py --graph {out}/graph.json --out {out}
+artifacts:
+  - out/result.json
+  - out/graph.json
+  - out/graph.graphml
+  - out/graph.html
+requires:
+  python: ">=3.9"
+  packages: []
+  network: false

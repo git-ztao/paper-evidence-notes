@@ -1,0 +1,31 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\usepackage{geometry}
+
+\title{A Draft With Several Real Mistakes}
+\author{C. Author}
+
+\begin{document}
+We compare on COCO_val and report 53.1 AP with 30^ of speedup.
+\begin{equation}\label{eq:a}
+  L = \sum_i (y_i - \hat y_i)^2
+\end{equation}
+由式 (5) 可知结果成立，见图 4。
+
+\begin{table}[htbp]
+  \centering
+  \caption{Results}\label{tab:r}
+  \begin{tabular}{lcr}
+    \toprule
+    Method & AP & Latency \\
+    \midrule
+    Baseline & 51.2 & 12.0 \\
+    Ours & 53.1 & 11.4 & extra \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+见 \ref{tab:r} 与 \ref{fig:missing}，引用 \cite{lin2017focal}。
+\label{tab:r}
+\end{document}

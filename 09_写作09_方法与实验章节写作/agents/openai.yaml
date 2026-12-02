@@ -1,0 +1,27 @@
+name: methods-section-writer
+version: 1.0.0
+description: >-
+  Write or verify a methods/experimental section from configs, logs and notes:
+  an evidence-bound fact base first, a chapter skeleton second, and a checker
+  that rejects any number the fact base cannot support.
+entry:
+  script: scripts/harness_entry.py
+  args:
+    input: "{input}"
+    out: "{out}"
+commands:
+  - name: facts
+    run: python scripts/facts.py --input {input} --out {out}
+  - name: skeleton
+    run: python scripts/plan_sections.py --facts {out}/facts.json --out {out}
+  - name: check
+    run: python scripts/check_draft.py --draft {draft} --facts {out}/facts.json
+artifacts:
+  - out/result.json
+  - out/facts.json
+  - out/skeleton.md
+  - out/params.csv
+requires:
+  python: ">=3.9"
+  packages: []
+  network: false
