@@ -39,7 +39,7 @@ REF_CMDS = {
 }
 CITE_CMDS = ("cite", "citep", "citet", "citealt", "citealp", "citeauthor",
              "citeyear", "parencite", "textcite", "autocite", "footcite",
-             "fullcite")
+             "fullcite", "supercite", "nocite")
 
 CHAPTERED_CLASSES = ("report", "book", "memoir", "scrreprt", "scrbook",
                      "ctexrep", "ctexbook", "elegantbook", "elegantreport",
@@ -256,7 +256,7 @@ def unresolved_refs(scan, known_labels):
 
 
 def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
-            extra_labels=None):
+            extra_labels=None, include_scans=()):
     """Simulate numbering, resolve refs/cites, and report what cannot resolve.
 
     `extra_labels` carries labels defined in files pulled in with \\input or
@@ -271,7 +271,7 @@ def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
     as not checking.
     """
     extra_labels = extra_labels or {}
-    if not bib_texts and main_dir and os.path.isdir(main_dir):
+    if bib_texts is None and main_dir and os.path.isdir(main_dir):
         bib_texts = {}
         for name in sorted(os.listdir(main_dir)):
             if name.lower().endswith(".bib"):
@@ -491,6 +491,20 @@ def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
                                           issue.get("line")),
                 key=issue.get("key"))
 
+    cite_sources = {src.path: src}
+    for row in cites:
+        row["source_path"] = src.path
+    for child in include_scans:
+        child_src = child["source"]
+        cite_sources[child_src.path] = child_src
+        for command in child["commands"]:
+            if command["name"] in CITE_CMDS:
+                for key in _split_keys(command.get("arg")):
+                    cites.append({"key": key, "cmd": command["name"], "file": child_src.name,
+                                  "line": command["line"], "offset": command["offset"], "source_path": child_src.path})
+    manual = {(c.get("arg") or "").strip() for doc in (scan, *include_scans)
+              for c in doc["commands"] if c["name"] == "bibitem"}
+    cite_reports = {}
     cited = []
     seen = set()
     for cite in cites:
@@ -500,8 +514,9 @@ def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
         if key not in seen:
             seen.add(key)
             cited.append(key)
-        if bib_entries and key not in bib_entries:
-            rep.add("UNDEFINED_CITE", ERROR, offset=cite["offset"],
+        if (bib_entries or manual) and key not in bib_entries and key not in manual:
+            where = cite_reports.setdefault(cite["source_path"], texcheck.Report(cite_sources[cite["source_path"]]))
+            where.add("UNDEFINED_CITE", ERROR, offset=cite["offset"],
                     message="\\cite{%s} 在 .bib 中找不到该键" % key,
                     root_cause="成品印出 [?]；日志里的 "
                                "Citation `%s' undefined 说明键名不匹配" % key,
@@ -510,7 +525,7 @@ def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
                     evidence=".bib 共 %d 条" % len(bib_entries), key=key)
 
     for key, entry in sorted(bib_entries.items()):
-        if cited and key not in cited:
+        if cited and not any(c["key"] == "*" for c in cites) and key not in cited:
             missing = [f for f in BIB_REQUIRED.get(entry["type"].lower(), ())
                        if f not in entry["fields"]]
             note = "（另缺字段 %s）" % "、".join(missing) if missing else ""
@@ -587,7 +602,7 @@ def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
             "hardcoded": len(hardcoded),
         },
     }
-    return rep.items, data
+    return rep.items + [f for report in cite_reports.values() for f in report.items], data
 
 
 def _current_target(counters, stack, offset, math_rows=None):

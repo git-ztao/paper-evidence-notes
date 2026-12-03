@@ -49,15 +49,15 @@ def load(out_dir):
     return result, full_text, None
 
 
-def page_haystack(path, max_pages=400):
+def page_haystack(path, max_pages=400, ocr_lang=None, tessdata=None):
     """Re-read the source, independently of the pipeline, page by page."""
     ext = os.path.splitext(path)[1].lower()
     if ext != ".pdf":
         text, _fmt = lc.read_document(path)
-        return {1: text}, None
-    import pdfread
+        return {1: (squash(text),)}, None
     import layout as ly
-    doc = pdfread.PDFDocument(path, max_pages=max_pages)
+    from extract import load_pdf
+    doc, _ = load_pdf(path, max_pages, ocr_lang, tessdata)
     out = {}
     for page in doc.pages:
         lines = ly.build_lines(page)
@@ -69,7 +69,7 @@ def page_haystack(path, max_pages=400):
     return out, doc
 
 
-def verify(input_path, out_dir):
+def verify(input_path, out_dir, tessdata=None):
     result, full_text, err = load(out_dir)
     if err:
         return {"ok": False, "error": err, "checks": []}
@@ -115,12 +115,13 @@ def verify(input_path, out_dir):
 
     wanted_pages = (result.get("input") or {}).get("pages")
     cap = wanted_pages if type(wanted_pages) is int and 0 < wanted_pages <= 10000 else 400
+    ocr_lang = result.get("ocr_language")
     if declared_sha == actual_sha:
-        replay = extract.parse(input_path, max_pages=cap)
+        replay = extract.parse(input_path, max_pages=cap, ocr_lang=ocr_lang, tessdata=tessdata)
         expected = extract.build_result(input_path, replay, extract.coverage_report(replay, replay["src"]),
                                         case_id=result.get("case_id"))
         for field in ("sections", "captions", "tables", "references", "formulas", "footnotes", "removed_margins",
-                      "unreadable_pages", "integrity", "coverage", "document"):
+                      "unreadable_pages", "integrity", "coverage", "document", "page_recovery"):
             if result.get(field) != expected[field]:
                 problems.append({"type": "source_replay_mismatch", "field": field})
         same_text = replay["full_text"] == full_text
@@ -139,7 +140,7 @@ def verify(input_path, out_dir):
         if not ledger_ok:
             problems.append({"type": "ledger_missing_or_modified"})
 
-    hay, doc = page_haystack(input_path, cap)
+    hay, doc = page_haystack(input_path, cap, ocr_lang, tessdata)
     miss = 0
     probed = 0
     for sec in result.get("sections", []):
@@ -193,12 +194,13 @@ def main(argv=None):
     ap.add_argument("--input", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--tessdata", help="Same local data used during OCR extraction")
     args = ap.parse_args(argv)
     if not os.path.exists(args.input):
         sys.stderr.write("input not found: %s\n" % args.input)
         return 2
     try:
-        report = verify(args.input, args.out)
+        report = verify(args.input, args.out, args.tessdata)
     except (OSError, ValueError, TypeError, IndexError, KeyError) as exc:
         report = {"ok": False, "error": str(exc), "checks": []}
     if args.json:

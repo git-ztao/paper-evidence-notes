@@ -270,7 +270,7 @@ def parse_log(text, main_name=""):
     i = 0
     while i < len(lines):
         line = lines[i]
-        match = FILE_LINE_ERR.match(line.strip())
+        match = FILE_LINE_ERR.match(re.sub(r"^error:\s*", "", line.strip(), flags=re.I))
         if match:
             msg = match.group(3).strip()
             if msg and not msg.startswith("LaTeX Warning"):
@@ -323,7 +323,17 @@ def parse_log(text, main_name=""):
                 "line_to": int(match.group(4)) if match.group(4) else None,
             })
         i += 1
-    return {"errors": errors, "warnings": warnings, "overfull": overfull}
+    def fingerprint(value):
+        return re.sub(r"^(?:! )?(?:LaTeX|Package [\w-]+) Error:\s*", "", value.strip(), flags=re.I).rstrip(".")
+    errors.sort(key=lambda e: (not bool(e.get("line")), e.get("file") == main_name))
+    dedup = {}
+    for item in errors:
+        key = (item["file"], item["line"], fingerprint(item["message"]))
+        if item["file"] == main_name and any(k[2] == key[2] and (key[1] is None or k[1] == key[1])
+                                               for k in dedup):
+            continue
+        dedup.setdefault(key, item)
+    return {"errors": list(dedup.values()), "warnings": warnings, "overfull": overfull}
 
 
 def _context(lines, index):
@@ -409,7 +419,7 @@ def run_live(tex_path, engine, out_dir, max_runs=4, timeout=120, *, driver=None,
     for _ in range(1 if name in ("latexmk", "tectonic") else max_runs):
         code, tool_output = call(cmd, os.path.dirname(tex_path), name)
         log_text = read(log_path)
-        parsed = parse_log(log_text or tool_output, os.path.basename(tex_path))
+        parsed = parse_log((tool_output + "\n" + log_text) if name == "tectonic" else (log_text or tool_output), os.path.basename(tex_path))
         if code != 0 or parsed["errors"]:
             error = f"{name} returned {code}" if code != 0 else f"{name} logged errors"
             break

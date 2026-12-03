@@ -586,7 +586,9 @@ def role_of(para, base):
         return "caption", 0
     if para["role_hint"] == "formula":
         return "formula", 0
-    prose = ("。" in t) or t.endswith("，") or t.endswith(",") or len(t) > 110
+    prose = ("。" in t) or t.endswith(("，", ",", "！", "？")) or len(t) > 110
+    # A size increase alone cannot make a complete Latin sentence into a heading.
+    prose = prose or bool(re.search(r"[.!?][)\u2019\u201d\"']?$", t) and len(t.split()) >= 5)
     m = re.match(r"^(\d{1,2}(?:\.\d{1,2}){0,3})[、.\s]\s*(\S.{0,88})$", t)
     if m and not prose:
         rest = m.group(2)

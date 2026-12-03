@@ -71,3 +71,5 @@ python scripts/inspect_page.py --input paper.pdf --page 7 --tables   # 单页排
 ## 许可
 
 脚本与文档均为本次参赛原创；不包含任何第三方代码或论文原文。
+
+可选补读：借鉴 [Docling](https://github.com/docling-project/docling/blob/main/docs/usage/advanced_options.md) 分开处理原生文本、版面与 OCR 的做法。只有文字层空白或明显损坏才探测备用层；指定 OCR 语言时用本地 PyMuPDF 和 [Tesseract 语言数据](https://github.com/tesseract-ocr/tessdata_fast) 补读最多 12 个候选图页。模型不随包分发；无依赖时仍有纯标准库路线。结果保留物理页、原件哈希、引文跨度及 OCR/备用层标记；OCR 页仍须目视核对。

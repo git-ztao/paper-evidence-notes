@@ -220,6 +220,8 @@ def main(argv=None):
                 scoped = ea.audit(root, drafted, plan, {p.resolve() for p in facts_files})
                 dump(out / "evidence-map.json", scoped)
                 artifacts.append("evidence-map.json")
+                dump(out / "reproduction.json", scoped["reproduction"])
+                artifacts.append("reproduction.json")
             else:
                 report = ck.check(str(drafted), payload)
                 initial.append({"kind": "scoped_evidence_not_reviewed",
@@ -277,6 +279,7 @@ def main(argv=None):
                     "errors": report["counts"]["error"],
                     "warns": report["counts"]["warn"]} if report else {"claims": len(scoped["claims"]), "errors": len(errors)} if scoped else {}),
         "chapter": chapter, "evidence_map": "evidence-map.json" if scoped else None,
+        "reproduction": "reproduction.json" if scoped else None,
         "artifacts": artifacts, "sources": meta, "change_log": changes,
         "uncertainty": initial,
     }

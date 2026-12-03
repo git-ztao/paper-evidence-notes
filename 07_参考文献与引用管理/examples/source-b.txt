@@ -1,2 +1,2 @@
-Fictional bench report B for a software test. This is not a paper.
+Title: Release Test B
 In the release test, the cold buffer increased the lag time.

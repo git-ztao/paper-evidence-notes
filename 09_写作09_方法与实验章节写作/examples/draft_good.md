@@ -13,11 +13,11 @@
 ## 4 环境与复现
 
 训练在 A100-80G 上完成，PyTorch 2.1.0、CUDA 12.1 `[config.yaml:15]`。
-复现命令为 `python train.py --config config.yaml` `[config.yaml:18]`，峰值显存 38.4 GB `[train.log:5]`。
+复现命令为 `python train.py --config config.yaml` `[config.yaml:18]`，峰值显存 38.4 GB `[train-log.txt:5]`。
 
 ## 5 对照实验
 
-相比基线设置，本配置在验证集上把 mAP50 提升到 0.512，mAP50_95 为 0.371 `[train.log:4]`。
+该运行在验证集上的 mAP50 为 0.512，mAP50_95 为 0.371 `[train-log.txt:4]`。
 
 ## 6 限制条件
 

@@ -359,3 +359,31 @@ def csl(rec):
     if out["type"] == "document":
         out["type"] = "manuscript"
     return out
+
+
+def render_ris(records):
+    """Write a portable UTF-8 RIS library in the actual citation order."""
+    types = {"article-journal":"JOUR", "paper-conference":"CPAPER", "chapter":"CHAP",
+             "book":"BOOK", "thesis":"THES", "preprint":"UNPB", "report":"RPRT",
+             "webpage":"WEB", "dataset":"DATA", "standard":"STAND"}
+    lines = []
+    def tag(key, value):
+        if value:
+            lines.append(f"{key}  - " + " ".join(str(value).splitlines()))
+    for row in records:
+        tag("TY", types.get(row["type"], "GEN"))
+        tag("ID", row["citation_key"])
+        tag("TI", row["title"])
+        for person in row["authors"]:
+            tag("AU", person.get("literal") or ", ".join(person[x] for x in ("family", "suffix", "given") if person.get(x)))
+        for key, field in (("PY","year"), ("T2","container"), ("VL","volume"),
+                           ("IS","issue"), ("DO","doi"), ("UR","url"), ("PB","publisher"),
+                           ("LA","language"), ("ET","edition")):
+            tag(key, row.get(field))
+        tag("SN", row.get("isbn") or row.get("issn"))
+        pages = re.split(r"[-–—]+", row.get("pages", ""), maxsplit=1)
+        tag("SP", pages[0])
+        if len(pages) == 2:
+            tag("EP", pages[1])
+        lines.extend(("ER  -", ""))
+    return "\n".join(lines)

@@ -70,7 +70,7 @@ scripts/plan_sections.py  事实 → 章节骨架 + 参数表
 scripts/check_draft.py    草稿 × 事实 → 9 类检查
 scripts/evidence_audit.py 文章行 → 原件引用重放与作用范围检查
 scripts/harness_entry.py  评测入口
-examples/                 最小示例：config.yaml、train.log、好/坏草稿各一份
+examples/                 最小示例：config.yaml、train-log.txt、好/坏草稿各一份
 ```
 
 ## 参考

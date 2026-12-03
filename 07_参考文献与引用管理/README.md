@@ -17,3 +17,5 @@ python -B scripts/citations.py check --out work/example-output --case examples/c
 来源核验可使用同步登记快照，也可在许可时运行 `python -B scripts/lookup_doi.py --out work/registry.json DOI...`，最多传送 20 个 DOI，不上传稿件。联网错误、错配和缺失与“无法核对支持”分别报告。旧编号未检查时以 cite key 先出安全草稿；损坏或不可读的库记录、缺源、未知字段和无法渲染都要明确给出边界。见 [格式与依赖](references/formats.md)。
 
 参考思路与实现差异：从 [K-Dense Citation Management](https://github.com/K-Dense-AI/claude-scientific-writer/blob/main/.claude/skills/citation-management/SKILL.md) 借鉴登记元数据核验和文献库清洗；从 [EricssonResearch Bibliography Management](https://github.com/EricssonResearch/academic-writing-review/blob/main/skills/bibliography-management/SKILL.md) 借鉴引用与文献表双向一致性及标识符身份交叉核对；从 [CiteCheck](https://github.com/color4-alt/CiteCheck) 借鉴格式、可检索性与语义相关分开判定。这里增加原稿精确锚点、源段落锁定、当前稿件的确定性编号重排、逐字段来源和变更记录。上述仓库不参与运行，未复制上游代码，也不存在以这些项目或合成示例自称已获得白板增益的结果。
+
+打包说明：演示库以 `library-ris.txt` 保存原始 RIS 纯文本，并在计划中显式声明 `format: ris`；真实输入仍可直接使用 `.ris`。提交只选择本题 Skill 根目录，转出的文献库与测试产物另存工作区。

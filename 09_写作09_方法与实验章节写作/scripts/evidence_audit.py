@@ -147,6 +147,36 @@ def source_row(root, spec, cache):
     return {**spec, "sha256": source_hash, "offset_in_locator": locus.index(quote)}
 
 
+RUN_MARK = re.compile(r"\b(?:run(?:[_ -]?id)?)\s*[:=]\s*([A-Za-z0-9][A-Za-z0-9_.-]*)|\u8fd0\u884c(?:ID|\u7f16\u53f7)\s*[:=：]\s*([A-Za-z0-9][A-Za-z0-9_.-]*)", re.I)
+COMMAND = re.compile(r"(?i)\b(?:python(?:3)?|Rscript|julia|matlab|torchrun|bash|snakemake|nextflow)\s+[^.\n]+")
+
+
+def run_ids(quote):
+    return {a or b for a, b in RUN_MARK.findall(quote)}
+
+
+def reproducibility(trace, gaps):
+    """Material to replay each reported run; commands are text and are never executed."""
+    groups = {}
+    for claim in trace:
+        if not claim["verified"]:
+            continue
+        key = (claim.get("run_id") or "unlabeled", claim["phase"])
+        row = groups.setdefault(key, {"run_id": key[0], "phase": key[1], "steps_and_settings": [],
+                                       "command_evidence": [], "comparisons": []})
+        validity = claim["source_replay"]
+        row["steps_and_settings"].append({"line": claim["line"], "field": claim["field"], "text": claim["text"],
+                                          "sources": validity})
+        if claim["field"] == "reproducibility":
+            row["command_evidence"].extend(v for v in validity if COMMAND.search(v["quote"]))
+        if claim["field"] == "comparison":
+            row["comparisons"].append({"line": claim["line"], "comparator": claim.get("comparator"),
+                                       "fairness": claim.get("fairness", "review rationale"),
+                                       "statistics": claim.get("statistics", "see original evidence")})
+    return {"runs": list(groups.values()), "gaps": gaps,
+            "execution": "documented_only", "note": "Exact source quotes supplied; commands were not executed."}
+
+
 def audit(root, draft, plan, evidence_files=None):
     root = root.resolve()
     lines = draft.read_text(encoding="utf-8-sig").splitlines()
@@ -170,6 +200,7 @@ def audit(root, draft, plan, evidence_files=None):
             finding("MANUSCRIPT_LOCATOR", 0, "主张行重复、越界或不是实际行号。")
             continue
         seen.add(i)
+        before = len(reports)
         text = lines[i-1]
         if not text.strip() or row.get("text") != text:
             finding("MANUSCRIPT_CHANGED", i, "草稿行已改变；重新复核并同步证据。")
@@ -194,6 +225,14 @@ def audit(root, draft, plan, evidence_files=None):
         supported = [x for x in verified if x["role"] == "support"]
         if not supported and not (row.get("field") == "limitations" and any(x["role"] == "boundary" for x in verified)):
             finding("SUPPORT_MISSING", i, "没有能支持本行主要论断的原文短摘。")
+        explicit_runs = set().union(*(run_ids(v["quote"]) for v in verified if v["role"] in {"support", "condition"}))
+        declared_run = row.get("run_id")
+        if declared_run is not None and (not isinstance(declared_run, str) or not declared_run.strip()):
+            finding("RUN_SCOPE", i, "run_id 必须为实际运行标识。")
+        elif len(explicit_runs) > 1 or declared_run and explicit_runs and declared_run not in explicit_runs:
+            finding("RUN_SCOPE", i, "主张混入其他运行的原文，或声明的运行与日志不一致。")
+        if declared_run is None and len(explicit_runs) == 1:
+            row = {**row, "run_id": next(iter(explicit_runs))}
         phase = row.get("phase")
         if phase not in {"general", None}:
             declared_by_body = explicit_words(polished)
@@ -206,7 +245,7 @@ def audit(root, draft, plan, evidence_files=None):
             finding("SOURCE_CONFLICT", i, "尚有原始材料的反证；不能按已确认结果断言。")
         threshold = len(reports)
         # Require each displayed number with its unit in a relevant excerpt, not the global facts pool.
-        for m in NUMBER.finditer(VERSION.sub(" " , polished)):
+        for m in NUMBER.finditer(VERSION.sub(lambda m: " " * len(m[0]), polished)):
             item = (m.group("number"), (m.group("unit") or "").lower())
             if item[0].endswith("-") or re.match(r"\d{4}-\d\d", polished[m.start():]):
                 continue
@@ -228,11 +267,19 @@ def audit(root, draft, plan, evidence_files=None):
             if not any(re.search(r"(?<![\w.])" + re.escape(version) + r"(?![\w.])", x["quote"]) for x in verified):
                 finding("SCOPED_VERSION_MISSING", i, f"版本 {version} 缺少同一实验的对应来源。")
         if row.get("field") == "comparison" and EFFECT.search(polished):
-            if not any(x["role"] == "comparison" for x in verified) or not row.get("comparator"):
+            comparator = [x for x in verified if x["role"] == "comparison"]
+            if not comparator or not row.get("comparator"):
                 finding("COMPARISON_EVIDENCE_MISSING", i, "比较句必须有具名对照、对照数据及条件检查。")
+            if phase not in {"general", None} and any(
+                (phases := explicit_words(x["quote"] + " " + x.get("pointer", ""))) and phase not in phases
+                for x in comparator
+            ):
+                finding("COMPARATOR_PHASE_MISMATCH", i, "对照来自不同数据阶段，不能直接比较结果。")
+            if row.get("fairness") in {"different_budget", "different_metric", "different_split"}:
+                finding("COMPARISON_NOT_MATCHED", i, "已明确不匹配的对照条件下不得直接断言改进。")
             if GRANULARITY.search(polished) and not any(GRANULARITY.search(x["quote"]) for x in verified):
                 finding("INFERENCE_UNSUPPORTED", i, "描述性差异不能自动称为统计显著。")
-        trace.append({**row, "source_replay": verified, "numeric_check": len(reports) == threshold})
+        trace.append({**row, "source_replay": verified, "numeric_check": len(reports) == threshold, "verified": len(reports) == before})
 
     inside_fence = False
     for i, line in enumerate(lines, 1):
@@ -259,18 +306,19 @@ def audit(root, draft, plan, evidence_files=None):
             disposition = {}
         status = disposition.get("state")
         if status == "covered":
-            if not any(r.get("field") == field and r["source_replay"] for r in trace):
+            if not any(r.get("field") == field and r["verified"] and r["source_replay"] for r in trace):
                 finding("COVERAGE_NOT_BACKED", 0, f"{field} 声称覆盖，但找不到对应的正文回链。")
         elif status in {"missing", "not_required", "conflict"} and isinstance(disposition.get("reason"), str) and disposition["reason"].strip():
             if status != "not_required":
                 missing[field] = disposition
         else:
             finding("COVERAGE_UNDECLARED", 0, f"未说明 {field} 的覆盖或缺项。")
-    if not any(r["source_replay"] and any(
+    if not any(r["verified"] and r["source_replay"] and any(
             item["role"] in {"support", "boundary"} for item in r["source_replay"]) for r in trace):
         finding("NO_REVIEWED_CHAPTER", 0, "没有可重放证据支持的正文。")
     return {"findings": reports, "draft_sha256": sha(draft.read_bytes()), "claims": trace,
             "gap_dispositions": missing, "coverage": coverage,
+            "reproduction": reproducibility(trace, missing),
             "source_sha256": {str(p.relative_to(root).as_posix()): i[1] for p, i in cache.items()},
             "scope": "Mechanical checks replay text and literal bindings; entailment and scientific sufficiency require Agent review.",
             "ok": not [x for x in reports if x["severity"] == "error"]}

@@ -31,3 +31,5 @@
 - `coverage` 覆盖完整性按实际任务报告，`missing/conflict/not_required` 需要解释。一个研究案例可以有多个运行；代码不会替你认定哪个运行是代表结果。`contract_values` 只填写从相应制品或证据记录得到的实际字段。
 - 量值按所选来源的原表示和单位匹配，故同值不同表述或换算应先保留源表示。参数角色与阶段有有限内置词表，复杂口径仍需实际匹配出处。所有关键步骤、值、命令、数据与边界都要主动做计划；没有数字的未覆盖事实并不都能机械检测。不要依赖 `review: aligned` 字面来证成科学语义。
 - 若只有草稿或自动索引只输出了骨架、原件读不出、有实质缺口/冲突或必需输出未适配，结果保留真实的 partial/error。指定 DOCX、LaTeX 等时实际生成并检查，必要时附真实 PDF/PNG 预览；严格放行的 Markdown 是编辑源。
+
+参考 [NeurIPS Paper Checklist](https://neurips.cc/public/guides/PaperChecklist) 将可复现条件附在真实方法和试验运行后。可为主张加 `run_id`；有日志内 `run=...` 或 `run_id=...` 时核对明示标识，冲突时保留两个原件并拒绝将该行标成已验证。`comparison` 证据也检查阶段；可报告 `fairness` 为 `different_budget/different_metric/different_split`，差异可描述，禁止直接写为提升。最终 `reproduction.json` 按验证通过的运行与阶段列设置、命令出处、对照与缺口，只记录命令。

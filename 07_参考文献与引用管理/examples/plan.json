@@ -1,6 +1,6 @@
 {
   "manuscript": "manuscript.md",
-  "libraries": [{"path":"library.bib","label":"bib"},{"path":"library.ris","label":"export"}],
+  "libraries": [{"path":"library.bib","label":"bib"},{"path":"library-ris.txt","format":"ris","label":"export"}],
   "style": "numeric",
   "bibliography_range": [5, 7],
   "edits": [

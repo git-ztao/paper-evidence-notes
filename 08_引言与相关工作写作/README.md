@@ -13,3 +13,5 @@ python scripts/intro.py --case examples/case.json --root examples --plan example
 预期（示例）：`status=success`，稿件内含引言与按研究路线组织的相关工作，文末参考文献与句末编号一致；`claim-audit.json` 把每句映射到底稿或文献原文，`result.json` 保留示例契约中的 `editor_check`。把示例计划中方法原文里的一个单词改掉再运行，应返回 partial，方法贡献会被挡下，并记录 `ANCHOR_MISMATCH`。这一步验证运行机制，不是对官方案例效果或模型增益的评分。
 
 设计参考：[SkillMedev 的 Literature Review](https://github.com/SkillMedev/skills/blob/main/skills/literature-review/SKILL.md) 按方法/问题做横向比较；[QMMMS 的 Research Grounded Writing](https://github.com/QMMMS/research-skills/blob/main/research-grounded-writing/SKILL.md) 先建立章节证据包，再形成可读稿件。本实现独立编写：先用脚本复验原文定位与元数据，再把句级引文插入稿件，同时保留文献限制→研究空白→自有方法/结果的连线。范围、语义支持和研究设计可比性仍需 Agent/作者从原材料复核。
+
+本版参考 [CaseCoding Academic Writing Skill](https://github.com/CaseCoding/academic-writing-skill/blob/main/SKILL.md) 的先定位再综合思路。逐句约束覆盖对比和空白推论，数值复核保留正负号和常见单位。同一作者年份碰撞时按题名稳定分配 a/b，并同步正文和文末表；专有期刊样式仍须使用实际规范。

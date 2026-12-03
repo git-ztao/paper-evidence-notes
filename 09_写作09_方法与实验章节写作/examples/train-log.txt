@@ -1,0 +1,5 @@
+run=demo phase=validation
+seed=2024
+validation metrics follow
+mAP50=0.512 mAP50_95=0.371
+peak_vram=38.4 GB

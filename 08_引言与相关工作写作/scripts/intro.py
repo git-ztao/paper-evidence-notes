@@ -8,9 +8,25 @@ import sys
 from pathlib import Path
 
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}\Z")
-NUMBER = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)*(?!\d)")
+NUMBER = re.compile(r"(?<![\d.,])(?P<value>[+−-]?\d+(?:[.,]\d+)*)(?!\d)(?:[ \t]*(?P<unit>dB|ms|Hz|kHz|MHz|GHz|GB|MB|kg|mg|µm|μm|mm|cm|km|%|°C)(?![A-Za-z]))?", re.I)
+ABBREV = re.compile(r"\b(?:e\.g|i\.e|et al|Fig|Figs|Eq|Eqs|Dr|Prof|vs|Sec|pp|No)\.", re.I)
+
+
+def numbers(text):
+    return {(m["value"].replace("−", "-").lstrip("+"), (m["unit"] or "").casefold().replace("μ", "µ"))
+            for m in NUMBER.finditer(text)}
+
+
+def year_suffix(index):
+    letters = ""
+    while True:
+        index, rem = divmod(index, 26)
+        letters = chr(97 + rem) + letters
+        if index == 0:
+            return letters
+        index -= 1
 DOI = re.compile(r"^10\.\d{4,9}/\S+$", re.I)
 ROLES = ("background", "related", "gap", "contribution")
 EVIDENCE_TYPES = {"context", "target", "method", "result", "limitation", "condition", "figure", "table", "metadata"}
@@ -182,7 +198,7 @@ class Audit:
         first_author = authors[0] if authors else ""
         valid_tag = (not tag or tag == ", ".join(authors) or
                      any(tag.casefold() in {word.casefold(), (word + " et al.").casefold()}
-                         for word in first_author.split()))
+                         for word in re.findall(r"[\w’'−-]+", first_author)))
         return (bool(authors) and all(needed) and bool(re.fullmatch(r"\d{4}", year)) and valid_tag
                 and all(normalized_name(x).casefold() in joined for x in needed))
 
@@ -198,7 +214,7 @@ class Audit:
                 self.note("UNIT_FIELDS", uid, "Use a distinct id, role and one editable prose unit without newlines.")
                 continue
             seen.add(uid)
-            if BREAKS.search(prose) and unit.get("kind") not in ("comparison", "author_inference"):
+            if BREAKS.search(ABBREV.sub(lambda m: m[0][:-1] + "@", prose)):
                 self.note("UNIT_GRANULARITY", uid, "Separate independent sentences into separately cited units.")
             aid = items(unit.get("evidence"))
             if not aid or any(not isinstance(x, str) or x not in self.anchors for x in aid):
@@ -248,10 +264,13 @@ class Audit:
                     self.note("CONTRIBUTION_UNSUPPORTED", uid, "A contribution needs its own method or result/figure/table evidence.")
                 if not s(unit.get("scope")):
                     self.note("CONTRIBUTION_SCOPE", uid, "Keep dataset/conditions or method boundary explicit.")
-            numbers = set(NUMBER.findall(prose))
-            grounded = {n for a in substantive for n in NUMBER.findall(a["quote"])}
-            if numbers - grounded:
-                self.note("NUMBERS_UNSUPPORTED", uid, f"Numerals absent from substantive evidence: {', '.join(sorted(numbers-grounded))}.")
+            grounded = set().union(*(numbers(a["quote"]) for a in substantive))
+            ungrounded = numbers(prose) - grounded
+            # A bare year/label/measurement may have been stated with a unit in its source.
+            ungrounded = {(v, unit) for v, unit in ungrounded if unit or not any(n == v for n, _ in grounded)}
+            if ungrounded:
+                labels = ", ".join(" ".join(filter(None, pair)) for pair in sorted(ungrounded))
+                self.note("NUMBERS_UNSUPPORTED", uid, f"Signed values or units absent from substantive evidence: {labels}.")
             if before == len(self.notes):
                 self.units.append({**unit, "id": uid, "text": prose, "role": role, "kind": kind,
                                    "evidence": anchor_ids, "citations": explicit})
@@ -288,9 +307,31 @@ class Audit:
             if not s(omitted.get(sid)):
                 self.note("CORE_SOURCE_UNCOVERED", sid, "Cite this required work where relevant or give an evidence-based exclusion reason.")
 
+    def comparison_matrix(self, traces):
+        matrix = []
+        for gid, group in self.groups.items():
+            claims = [u for u in traces if u["role"] == "related" and u.get("theme") == gid]
+            refs = []
+            for sid in group["references"]:
+                anchors = {a["id"]: a for a in self.anchors.values() if a["source"] == sid and a["type"] != "metadata"}
+                rows = [u for u in claims if sid in u["citations"]]
+                by_dimension = {}
+                for entry in anchors.values():
+                    by_dimension.setdefault(entry["type"], []).append(entry)
+                refs.append({"source": sid, "title": self.sources[sid].get("title"),
+                             "evidence_by_dimension": by_dimension,
+                             "claim_lines": [{"id": u["id"], "line": u["output_line"]} for u in rows],
+                             "dimensions_not_reported_in_reviewed_anchors":
+                                 [k for k in ("target", "method", "condition", "result", "limitation")
+                                  if k not in by_dimension]})
+            matrix.append({"theme": gid, "label": group["label"], "comparison_dimension": group["dimension"],
+                           "comparison_rationale": group["rationale"], "references": refs,
+                           "comparisons": [u["id"] for u in claims if u["kind"] == "comparison"]})
+        return matrix
+
     def render(self, style, language):
         zh = language.lower().startswith("zh")
-        labels = (["引言", "相关工作", "参考文献", "综上，"]
+        labels = (["引言", "相关工作", "参考文献", "据此，"]
                   if zh else ["Introduction", "Related Work", "References", "Across the studies reviewed here,"])
         headings = self.plan.get("headings", {})
         if not isinstance(headings, dict):
@@ -298,13 +339,24 @@ class Audit:
         title, related, refs = [s(headings.get(k)) or v
                                 for k, v in zip(("introduction", "related", "references"), labels)]
         lines, traces, order = [], [], {}
+        cited = {sid for unit in self.units for sid in unit["citations"]}
+        by_author_year, suffixes = {}, {}
+        for sid in sorted(cited):
+            src = self.sources[sid]
+            label = s(src.get("author_label")) or ", ".join(src["authors"])
+            by_author_year.setdefault((label.casefold(), src["year"]), []).append(sid)
+        if style == "author-year":
+            for ids in by_author_year.values():
+                if len(ids) > 1:
+                    for i, sid in enumerate(sorted(ids, key=lambda k: (self.sources[k]["title"].casefold(), k))):
+                        suffixes[sid] = year_suffix(i)
 
         def add(unit):
             prose = unit["text"]
             if unit["kind"] == "author_inference":
                 lead = self.plan.get("inference_prefix")
                 lead = s(lead) or labels[3]
-                if lead.endswith(",") and re.match(r"^(?:A|An|The|This|These|Those)\s", prose):
+                if lead.endswith(",") and re.match(r"^(?:A|An|The|This|These|Those|Neither|Both|No|Only|One|Among)\s", prose):
                     prose = prose[0].lower() + prose[1:]
                 prose = lead + ("" if lead.endswith(("，", "：", "、", "。")) else " ") + prose
             citations = []
@@ -312,7 +364,7 @@ class Audit:
                 order.setdefault(sid, len(order) + 1)
                 src = self.sources[sid]
                 tag = s(src.get("author_label")) or ", ".join(src["authors"])
-                citations.append(str(order[sid]) if style == "numeric" else f"{tag} {src['year']}")
+                citations.append(str(order[sid]) if style == "numeric" else f"{tag} {src['year']}{suffixes.get(sid, '')}")
             if citations:
                 sep = ", " if style == "numeric" else "; "
                 mark = "[" + sep.join(citations) + "]" if style == "numeric" else "(" + sep.join(citations) + ")"
@@ -342,7 +394,7 @@ class Audit:
         for sid, number in order.items():
             src = self.sources[sid]
             authors = ", ".join(src["authors"])
-            row = f"{authors} ({src['year']}). {src['title']}. {src['venue']}."
+            row = f"{authors} ({src['year']}{suffixes.get(sid, '')}). {src['title']}. {src['venue']}."
             row += (" https://doi.org/" + src["doi"]) if src["doi"] else ""
             if style == "numeric":
                 row = f"{number}. " + row
@@ -435,24 +487,20 @@ def run(args):
     audit.register_groups()
     audit.register_units()
     draft, traces, sequence = audit.render(style, language)
-    if style == "author-year":
-        by_label = {}
-        for sid in sequence:
-            src = audit.sources[sid]
-            label = (s(src.get("author_label")) or ", ".join(src["authors"]), str(src["year"]))
-            by_label.setdefault(label, []).append(sid)
-        for label, ids in by_label.items():
-            if len(ids) > 1:
-                audit.note("AUTHOR_YEAR_COLLISION", ", ".join(ids), f"Disambiguate identical author/year label {label} per requested style.")
     path = out / "manuscript.md"
-    path.write_text(draft, encoding="utf-8")
+    path.write_text(draft, encoding="utf-8", newline="\n")
+    matrix = audit.comparison_matrix(traces)
+    save_json(out / "comparison-matrix.json", {"themes": matrix,
+              "scope": "Absence from reviewed anchors does not prove absence in the original paper."})
     coverage = {"themes": list(audit.groups.values()), "cited_ids": list(sequence),
                 "uncited_ids": [k for k,v in audit.sources.items() if v["kind"] == "reference" and k not in sequence],
                 "exclusion_reasons": plan.get("coverage_exclusions", {}),
                 "scope": plan.get("coverage_scope", "Supplied source set."),
                 "met_roles": [role for role in ROLES if any(u["role"] == role for u in traces)]}
     audit_doc = {"claims": traces, "sources": list(audit.sources.values()), "coverage": coverage,
-                 "omissions": audit.notes, "version": VERSION}
+                 "omissions": audit.notes, "version": VERSION,
+                 "manuscript_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                 "matrix_sha256": hashlib.sha256((out / "comparison-matrix.json").read_bytes()).hexdigest()}
     change = [{"action": "retain", "id": u["id"], "output_line": u["output_line"],
                "reason": u["support_reason"]} for u in traces]
     change.extend(v for v in items(plan.get("changes")) if isinstance(v, dict))
@@ -460,7 +508,7 @@ def run(args):
     reason = "Case/plan cannot be processed." if fatal else "See checks and omissions in claim-audit.json."
     payload = {"case_id": case.get("case_id", case.get("id")), "status": "success",
                "status_reason": reason, "manuscript": "manuscript.md",
-               "artifacts": ["manuscript.md", "claim-audit.json"], "sources": list(audit.sources.values()),
+               "artifacts": ["manuscript.md", "claim-audit.json", "comparison-matrix.json"], "sources": list(audit.sources.values()),
                "uncertainty": unknown, "changes": change, "claims": traces, "citation_coverage": coverage,
                "citation_style": style, "language": language, "checks": {"retained_claims": len(traces),
                "anchored_quotes": len(audit.anchors), "cited_works": len(sequence), "findings": len(audit.notes)},
@@ -514,6 +562,48 @@ def run(args):
     return {"success": 0, "partial": 2, "error": 1}[state]
 
 
+
+def verify_artifacts(args):
+    out = args.out
+    audit = read_json(out / "claim-audit.json")
+    result = read_json(out / "result.json")
+    case = read_json(args.case)
+    expected = case.get("case_id", case.get("id"))
+    faults = []
+    if expected != result.get("case_id") or case.get("output_contract") != result.get("output_contract"):
+        faults.append("case ID or contract changed")
+    if result.get("claims") != audit.get("claims"):
+        faults.append("claim list drift")
+    for field, hint in required_fields(case.get("output_contract")).items():
+        if field not in result or not check_expected_type(result[field], hint):
+            faults.append(f"contract field not fulfilled: {field}")
+    manuscript = (out / "manuscript.md").read_bytes()
+    if hashlib.sha256(manuscript).hexdigest() != audit["manuscript_sha256"]:
+        faults.append("manuscript bytes changed")
+    if hashlib.sha256((out / "comparison-matrix.json").read_bytes()).hexdigest() != audit["matrix_sha256"]:
+        faults.append("comparison matrix changed")
+    lines = manuscript.decode("utf-8").splitlines()
+    for unit in audit["claims"]:
+        line = unit["output_line"]
+        if not 1 <= line <= len(lines) or lines[line - 1] != unit["rendered_sentence"]:
+            faults.append(f"claim changed at {line}")
+        for anchor in unit["evidence"]:
+            try:
+                raw = path_in(args.root, anchor["file"]).read_bytes()
+                if hashlib.sha256(raw).hexdigest() != anchor["source_sha256"]:
+                    faults.append(f"source bytes changed: {anchor['id']}")
+            except (OSError, ValueError):
+                faults.append(f"source unavailable: {anchor['id']}")
+    for source in audit["sources"]:
+        try:
+            if source.get("original_file") and hashlib.sha256(path_in(args.root, source["original_file"]).read_bytes()).hexdigest() != source["original_sha256"]:
+                faults.append(f"original source changed: {source['id']}")
+        except (OSError, ValueError):
+            faults.append(f"original source unavailable: {source['id']}")
+    print(json.dumps({"passed": not faults, "status": result["status"], "claims": len(audit["claims"]),
+                      "findings": faults}, ensure_ascii=False))
+    return int(bool(faults))
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=VERSION)
@@ -522,8 +612,13 @@ def main():
     parser.add_argument("--plan", type=Path, default=Path("/app/work/plan.json"))
     parser.add_argument("--out", type=Path, default=Path("/app/output"))
     parser.add_argument("--style", choices=("numeric", "author-year"))
+    parser.add_argument("--check", action="store_true", help="Verify final artifacts and source versions")
     args = parser.parse_args()
-    return run(args)
+    try:
+        return verify_artifacts(args) if args.check else run(args)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"artifact verification or output failed: {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -21,6 +21,26 @@ class Evidence:
         self.base = base
         self.cache = {}
 
+    def identity(self, spec, ref):
+        """Bind the supporting passage to an actual work label in the same source."""
+        file = spec["file"]
+        if "identity" in spec:
+            marker = self.check({**spec, **spec["identity"], "file": file})
+            lines = [(marker["line"], marker["quote"])]
+        else:
+            path = resolve_path(file, self.base)
+            lines = list(enumerate(self.cache[path][0][:25], 1))
+        title = norm(ref["title"])
+        work_doi = ref.get("doi")
+        for line, label in lines:
+            candidate = norm(re.sub(r"^\s*#{1,6}\s*|^\s*(?:title|document title|题名|标题)\s*[:：]\s*", "", label, flags=re.I))
+            doi_tokens = re.findall(r"10\.\d{4,9}/[^\s<>\"]+", label, re.I)
+            if work_doi and work_doi in {doi(x.rstrip(".,;)]")) for x in doi_tokens}:
+                return {"kind": "doi", "line": line, "quote": label}
+            if title and candidate == title:
+                return {"kind": "title", "line": line, "quote": label}
+        return None
+
     def check(self, spec):
         file, exact = spec.get("file"), spec.get("quote")
         if not isinstance(file, str) or not isinstance(exact, str) or not exact.strip():
@@ -50,6 +70,7 @@ def _registry_map(spec, base):
     if not spec:
         return result
     for raw_path in spec if isinstance(spec, list) else [spec]:
+        catalog = isinstance(raw_path, dict) and raw_path.get("kind") == "publisher_catalog"
         if isinstance(raw_path, dict):
             source_file = raw_path.get("source_name", raw_path["path"])
             raw_path = raw_path["path"]
@@ -71,18 +92,27 @@ def _registry_map(spec, base):
                 raise ValueError(f"registry payload {raw_path} record {i} must be an object")
             body = item.get("record", item)
             d = doi(item.get("requested_doi") or (body or {}).get("DOI") or (body or {}).get("doi"))
-            if not d:
-                continue
-            prior = result.get(d)
             provenance = {"file": source_file, "locator": f"record:{i}", "sha256": checksum}
             for key in ("endpoint", "retrieved_utc", "lookup_status", "http_status", "source_uri", "registry"):
                 if key in item:
                     provenance[key] = item[key]
-            if prior and prior[0] != body:
-                result[d] = (None, {**provenance, "lookup_status": "conflicting_registry_snapshots", "other_snapshot": prior[1]})
-            elif not prior:
-                result[d] = (body, provenance)
+            match = catalog_key(record(body, provenance, "catalog")) if catalog and isinstance(body, dict) and re.match(r"^https?://", str(provenance.get("source_uri", ""))) else None
+            for key in (d, match):
+                if key:
+                    prior = result.get(key)
+                    if prior and prior[0] != body:
+                        result[key] = (None, {**provenance, "lookup_status": "conflicting_registry_snapshots", "other_snapshot": prior[1]})
+                    elif not prior:
+                        result[key] = (body, provenance)
     return result
+
+
+def catalog_key(entry):
+    authors = tuple(tuple(norm(x.get(k)) for k in ("family", "given", "literal", "suffix"))
+                    for x in entry["authors"])
+    title = norm(entry["title"])
+    venue = norm(entry["container"] or entry["publisher"])
+    return ("catalog", title, authors, entry["year"], venue) if title and authors and entry["year"] and venue else None
 
 
 def _author_parts(author):
@@ -107,13 +137,14 @@ def registry_check(entry, table):
     required = [key for key in ("title", "authors", "year") if not entry[key]]
     if entry["input_doi"] and not entry["doi"]:
         return {"state": "invalid_doi", "raw_doi": entry["input_doi"], "missing_fields": required}, {}
-    if not entry["doi"] or entry["doi"] not in table:
+    lookup = entry["doi"] or catalog_key(entry)
+    if not lookup or lookup not in table:
         return {"state": "unverified", "reason": "no matching registry record supplied", "missing_fields": required}, {}
-    raw, provenance = table[entry["doi"]]
+    raw, provenance = table[lookup]
     if raw is None:
         return {"state": provenance.get("lookup_status", "not_retrieved"), "source": provenance, "missing_fields": required}, {}
     remote = record(raw, provenance, "registry")
-    if remote["doi"] != entry["doi"]:
+    if entry["doi"] and remote["doi"] != entry["doi"]:
         return {"state": "metadata_conflict", "conflicts": ["registry DOI differs from the lookup key"], "source": provenance}, {}
     conflicts, comparisons = [], []
     for f in ("title", "container", "volume", "issue", "pages", "publisher", "isbn", "issn"):
@@ -138,7 +169,7 @@ def registry_check(entry, table):
         conflicts.append({"field": "type", "input": entry["type"], "registry": remote["type"]})
     if conflicts:
         return {"state": "metadata_conflict", "conflicts": conflicts, "source": provenance, "matched_fields": comparisons}, {}
-    # Exact DOI is necessary. Require title equality plus a corroborating author or date to fill blanks.
+    # DOI route requires title plus corroboration; the catalog route matches full identity before reaching here.
     if "title" not in comparisons or not {"authors", "year"}.intersection(comparisons):
         return {"state": "identifier_resolved_identity_unconfirmed", "source": provenance, "matched_fields": comparisons, "missing_fields": required}, {}
     fills = {f: remote[f] for f in FIELDS if remote[f] and (not entry[f] or f == "type" and entry[f] == "document")}

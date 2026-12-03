@@ -257,27 +257,66 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4, *, main_n
     except (OSError, ValueError, TypeError) as exc:
         return fail(str(exc))
 
-    bib_files, support = related_files(main_path, input_dir)
-    bib_texts = {}
-    for path in bib_files:
-        text, _enc = texscan.read_text(path)
-        bib_texts[path] = text
-
     scan = texscan.scan_file(main_path)
-    findings, stats = texcheck.run(scan, required)
-
-    # \input / \include: check the children too, and pool their labels so a
-    # \ref in the main file to a label in a chapter is not called undefined.
     included, missing_includes = resolve_includes(main_path, input_dir)
-    include_scans = []
-    extra_labels = {}
-    for path in included:
-        sub = texscan.scan_file(path)
-        include_scans.append(sub)
-        extra_labels.update(texrefs.collect_labels(sub))
-        sub_findings, _sub_stats = texcheck.run(
-            sub, fragment=True, packages=texcheck.loaded_packages(scan))
-        findings.extend(sub_findings)
+    include_scans = [texscan.scan_file(path) for path in included]
+    all_scans = [scan, *include_scans]
+    active_bibs = set()
+    unresolved_bibs = []
+    _, support = related_files(main_path, input_dir)
+    for item in all_scans:
+        source = item["source"]
+        for cmd in item["commands"]:
+            if cmd["name"] not in {"bibliography", "addbibresource"}:
+                continue
+            for raw in (cmd.get("arg") or "").split(","):
+                raw = raw.strip()
+                if not raw:
+                    continue
+                name = raw if raw.lower().endswith(".bib") else raw + ".bib"
+                path = Path(main_path).parent / name
+                if not any(c in name for c in "\\{}#") and project.in_dir(path, input_dir) and path.is_file() and not project.linked(path):
+                    active_bibs.add(str(path.resolve()))
+                else:
+                    unresolved_bibs.append((source, cmd, raw))
+    bib_files = sorted(active_bibs)
+    bib_texts = {path: texscan.read_text(path)[0] for path in bib_files}
+
+    needed_in_main = [field for field in required if not any(texcheck._has_field(sub, field) for sub in include_scans)]
+    findings, stats = texcheck.run(scan, needed_in_main)
+    any_bib = any(any(c["name"] in {"bibliography", "printbibliography", "bibitem"}
+                     for c in item["commands"]) or texcheck._has_env(item, "thebibliography") for item in all_scans)
+    any_cite = any(any(c["name"] in texrefs.CITE_CMDS for c in item["commands"]) for item in all_scans)
+    findings = [f for f in findings if not
+                (f["code"] == "BIBLIOGRAPHY_WITHOUT_CITE" and any_cite or
+                 f["code"] == "CITE_WITHOUT_BIBLIOGRAPHY" and any_bib)]
+    labels_seen, extra_labels = {}, {}
+    for index, item in enumerate(all_scans):
+        source = item["source"]
+        if index:
+            sub_findings, _sub_stats = texcheck.run(item, fragment=True, packages=texcheck.loaded_packages(scan))
+            findings.extend(sub_findings)
+            extra_labels.update({k: v for k, v in texrefs.collect_labels(item).items() if k not in extra_labels})
+        for cmd in item["commands"]:
+            key = (cmd.get("arg") or "").strip()
+            if cmd["name"] != "label" or not key:
+                continue
+            prior = labels_seen.get(key)
+            if prior and (index or prior[0] != source.path):
+                rep = texcheck.Report(source)
+                rep.add("DUPLICATE_LABEL", texcheck.ERROR, offset=cmd["offset"],
+                        message=f"标签 {key} 重复（首次：{Path(prior[0]).relative_to(input_dir).as_posix()}:{prior[1]}）",
+                        root_cause="跨文件重复标签会改变交叉引用的指向",
+                        fix="将标签改为唯一键并同步相关引用", key=key)
+                findings.extend(rep.items)
+            labels_seen.setdefault(key, (source.path, cmd["line"]))
+    for source, cmd, raw in unresolved_bibs:
+        rep = texcheck.Report(source)
+        rep.add("BIB_RESOURCE_UNRESOLVED", texcheck.WARN, offset=cmd["offset"],
+                message=f"无法从主文件目录解析书目资源 {raw}",
+                root_cause="字面路径不存在、超出工程根目录，或由宏在编译时展开",
+                fix="核对真实资源和构建日志；保留原模板路径")
+        findings.extend(rep.items)
 
     for miss in missing_includes:
         report = texcheck.Report(scan["source"]) if miss["source"] == main_path \
@@ -296,7 +335,7 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4, *, main_n
 
     ref_findings, ref_data = texrefs.resolve(scan, bib_files, bib_texts,
                                              os.path.dirname(main_path),
-                                             extra_labels=extra_labels)
+                                             extra_labels=extra_labels, include_scans=include_scans)
     findings = findings + ref_findings
 
     all_labels = {l["key"]: l for l in ref_data["labels"]}
@@ -494,6 +533,10 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4, *, main_n
                    "stats": stats},
         "refs": {"stats": ref_data["stats"],
                  "counters": ref_data["counters"],
+                 "cites": [{**row, "source_path": Path(row["source_path"]).relative_to(input_dir).as_posix()}
+                           for row in ref_data["cites"]],
+                 "bib_entries": ref_data["bib_entries"],
+                 "bib_resources": [Path(path).relative_to(input_dir).as_posix() for path in bib_files],
                  "documentclass": ref_data["documentclass"]},
         "diff": diff_summary,
         "findings": findings,

@@ -36,7 +36,7 @@ import layout as ly                                     # noqa: E402
 import tables as tb                                     # noqa: E402
 import lib_common as lc                                 # noqa: E402
 
-SKILL_VERSION = "1.1.0"
+SKILL_VERSION = "1.2.0"
 MAX_TEXT_CHARS = 40000
 
 SENT_SPLIT = re.compile(r"(?<=[。！？!?；;])")
@@ -56,9 +56,15 @@ def file_sha256(path):
 
 # ------------------------------------------------------------------ sources
 
-def read_pdf(path, max_pages):
+def load_pdf(path, max_pages, ocr_lang=None, tessdata=None):
     import pdfread
+    from ocr_page import recover
     doc = pdfread.PDFDocument(path, max_pages=max_pages)
+    return doc, recover(path, doc, ocr_lang, tessdata)
+
+
+def read_pdf(path, max_pages, ocr_lang=None, tessdata=None):
+    doc, methods = load_pdf(path, max_pages, ocr_lang, tessdata)
     pages = []
     tables = []
     for page in doc.pages:
@@ -80,6 +86,8 @@ def read_pdf(path, max_pages):
     return {
         "kind": "pdf",
         "pages": pages,
+        "page_recovery": [{"page": i, **methods[i]} for i in sorted(methods)],
+        "ocr_language": ocr_lang,
         "doc_notes": list(doc.notes),
         "encrypted": bool(getattr(doc, "security", None)),
         "tables": tables,
@@ -340,11 +348,11 @@ def check_spans(full_text, spans, paras, src, ordered_pages=None):
 
 # ------------------------------------------------------------------- driver
 
-def parse(path, max_pages=400):
+def parse(path, max_pages=400, ocr_lang=None, tessdata=None):
     source_sha = file_sha256(path)
     ext = os.path.splitext(path)[1].lower()
     if ext == ".pdf":
-        src = read_pdf(path, max_pages)
+        src = read_pdf(path, max_pages, ocr_lang, tessdata)
     else:
         src = read_plain(path)
         for page in src["pages"]:
@@ -397,6 +405,9 @@ def coverage_report(parsed, src):
         status = "partial"
         reasons.append("第 %s 页几乎无可读文本，需人工确认（扫描件或图片页）"
                        % _ranges(unreadable))
+    if any(row["mode"] == "ocr" for row in src.get("page_recovery", [])):
+        status = "partial"
+        reasons.append("OCR 页含机器识别文本；未对照原页图像完成复核。")
     if parsed["issues"]:
         status = "partial"
         reasons.append("自检发现 %d 处跨度/页码不一致，已列在 integrity 中"
@@ -440,7 +451,7 @@ def build_result(path, parsed, cov, case_id=None):
     sections = parsed["sections"]
     title = sections[0].get("title") or ""
     if not title:
-        first = next((p for p in parsed["paras"] if p["role"] in ("title", "heading")), None)
+        first = next((p for p in parsed["paras"] if p["page"] == 1 and p["role"] in ("title", "heading")), None)
         title = first["text"] if first else ""
     abstract = ""
     for p in parsed["paras"]:
@@ -489,6 +500,8 @@ def build_result(path, parsed, cov, case_id=None):
             "chars_per_page": cov["chars_per_page"],
         },
         "sections": body_sections,
+        "page_recovery": src.get("page_recovery", []),
+        "ocr_language": src.get("ocr_language"),
         "captions": parsed["captions"],
         "sources": [{"path": os.path.basename(path), "sha256": src["sha256"],
                      "pages": cov["pages"]}],
@@ -530,6 +543,9 @@ def _uncertainty(parsed, cov):
         items.append({"kind": "no_text_layer",
                       "pages": [e["page"] for e in cov["empty_pages"]],
                       "note": "这些页没有可用文本层，须人工或 OCR 复核"})
+    for row in parsed["src"].get("page_recovery", []):
+        if row["mode"] == "ocr" or row.get("reason"):
+            items.append({"kind": "page_recovery_review", **row})
     if not parsed["references"]:
         items.append({"kind": "references_not_found",
                       "note": "未识别到参考文献条目，可能标题写法不同或为节选"})
@@ -575,13 +591,15 @@ def main(argv=None):
     ap.add_argument("--out", default=".")
     ap.add_argument("--case-id", default=None)
     ap.add_argument("--max-pages", type=int, default=400)
+    ap.add_argument("--ocr-lang", help="Optional offline Tesseract languages, e.g. chi_sim+eng")
+    ap.add_argument("--tessdata", help="Local directory with .traineddata")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
     if not os.path.exists(args.input):
         sys.stderr.write("input not found: %s\n" % args.input)
         return 2
     try:
-        parsed = parse(args.input, args.max_pages)
+        parsed = parse(args.input, args.max_pages, args.ocr_lang, args.tessdata)
     except Exception as exc:                           # noqa: BLE001
         payload = {"case_id": args.case_id or os.path.basename(args.input),
                    "status": "error",

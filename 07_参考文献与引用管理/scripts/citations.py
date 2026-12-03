@@ -11,13 +11,13 @@ import tempfile
 from pathlib import Path
 
 from contract import assemble, output_fields
-from library import csl, dig, dump, read
+from library import csl, dig, dump, read, render_ris
 from manuscript import (_ignored, apply_edits, bibliography_bounds, bibliography_entry, inventory,
                         plan_edits, ref_key, render_marker, style_data)
 from reconcile import Evidence, build_library, resolve_path
 
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 
 def json_file(path):
@@ -32,9 +32,11 @@ def load_plan(path):
     plan = json_file(full)
     if not isinstance(plan.get("manuscript"), str):
         raise ValueError("plan requires a manuscript file path")
-    for field in ("libraries", "edits", "merges", "case_specific_markers"):
+    for field in ("libraries", "edits", "merges", "case_specific_markers", "export_formats"):
         if field in plan and not isinstance(plan[field], list):
             raise ValueError(f"{field} must be an array")
+    if any(kind != "ris" for kind in plan.get("export_formats", [])):
+        raise ValueError("export_formats can request RIS in addition to default CSL JSON")
     style = plan.get("style", "numeric")
     if style not in {"numeric", "numeric-super", "author-year", "footnote", "csl"}:
         raise ValueError(f"unsupported style {style}; use csl with an explicit style file for an exact publication style")
@@ -184,6 +186,10 @@ def execute(args):
             raise ValueError("derived bibliography key collision; use more digest characters")
         dump(bibpath, bib)
         produced["bibliography"] = bibpath
+        if "ris" in plan.get("export_formats", []):
+            ris = stage / "references.ris"
+            ris.write_text(render_ris(cited_refs), encoding="utf-8", newline="\n")
+            produced["ris_export"] = ris
         plain = stage / "manuscript.md"
         plain.write_text(output_text, encoding="utf-8", newline="\n")
         csl_run = None
@@ -242,7 +248,7 @@ def check(args):
     bib = json.loads(read(base / result["artifacts"]["bibliography"]))
     result_case = json_file(args.case) if args.case else {"case_id": result["case_id"], "output_contract": result.get("output_contract")}
     missing, faults = [], []
-    if result["case_id"] != result_case.get("case_id"):
+    if result["case_id"] != result_case.get("case_id", result_case.get("id")):
         faults.append("case_id differs from input")
     if result.get("output_contract") != result_case.get("output_contract"):
         faults.append("embedded contract differs from input")
@@ -253,6 +259,10 @@ def check(args):
         faults.append(f"missing contract fields: {missing}")
     keys = [item["id"] for item in bib]
     refs = audit["cited_references"]
+    if bib != [csl({**row, "canonical_key": row["citation_key"]}) for row in refs]:
+        faults.append("CSL field content differs from the audited bibliography")
+    if result["artifacts"].get("ris_export") and read(base / result["artifacts"]["ris_export"]) != render_ris(refs):
+        faults.append("RIS output differs from the audited bibliography")
     used = set()
     if len(keys) != len(set(keys)) or keys != [ref["citation_key"] for ref in refs]:
         faults.append("bibliography duplicate keys, or disagreement with citation audit")

@@ -35,11 +35,19 @@ def _ignored(lines):
             yield index
 
 
+PROTECTED = re.compile(r"(\x60+).*?\1|\$[^$\n]+\$|!?\[[^\]\n]*\]\([^)\n]*\)|<https?://[^>]+>|https?://[^\s)]+")
+BOUNDARY = " \t.,;:!?。．，；：！？）)]”’\"'"
+
+
+def claim_boundary(text, point, claim_end):
+    return not text[min(point, claim_end):max(point, claim_end)].strip(BOUNDARY)
+
+
 def inventory(lines, skip):
     for index, line in enumerate(lines, 1):
         if index in skip:
             continue
-        spans = [m.span() for m in re.finditer(r"(`+).*?\1|\$[^$\n]+\$|<https?://[^>]+>|https?://[^\s)]+", line)]
+        spans = [m.span() for m in PROTECTED.finditer(line)]
         for match in CANDIDATES.finditer(line):
             if any(a <= match.start() < b for a, b in spans):
                 continue
@@ -140,6 +148,11 @@ def plan_edits(plan, lines, original_path, biblines, lookup, evidence):
                         raise ValueError("evidence_for needs an origin ID of the resolved reference")
                     if cited_as != ref["canonical_key"] and any(v["source"] == cited_as and v["linked_version"] for v in ref["variations"]):
                         raise ValueError("evidence points to a different version; locate supporting evidence in the selected version")
+                    identities = [evidence.identity(raw, ref) for raw in link.get("evidence", [])]
+                    if not all(identities):
+                        raise ValueError("evidence source identity is missing or mismatched: attach a verified DOI/title header from the same evidence file")
+                    for quote, identity in zip(quotes, identities):
+                        quote["work_identity"] = identity
                     if link.get("locator") and not re.fullmatch(r"[^\[\]@;\n]{1,60}", str(link["locator"])):
                         raise ValueError("unsafe or overlong locator; use a short page or section label")
                     if link.get("locator") and plan.get("style") == "footnote":
@@ -175,6 +188,13 @@ def plan_edits(plan, lines, original_path, biblines, lookup, evidence):
                     after_start = after_end = start if where == "before" else end
                 else:
                     raise ValueError("unknown insertion position")
+            if action in {"insert", "replace"}:
+                original_line = lines[line - 1]
+                if not claim_boundary(original_line, after_start, cend):
+                    raise ValueError("resolved citation marker is not at the anchored claim end")
+                if any((a < after_start < b if after_start == after_end else after_start < b and after_end > a)
+                       for a, b in (m.span() for m in PROTECTED.finditer(original_line))):
+                    raise ValueError("citation edit falls inside protected inline code/link/math")
             for other in accepted:
                 if other["line"] != line:
                     continue

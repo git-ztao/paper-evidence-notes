@@ -36,7 +36,7 @@ python -B scripts/harness_entry.py --input CASE --draft WORK/chapter.md --eviden
 包内 `examples/` 可直接复跑旧版初筛（均为合成材料）：
 
 ```bash
-python scripts/facts.py       --input examples/config.yaml examples/train.log --out out
+python scripts/facts.py       --input examples/config.yaml examples/train-log.txt --out out
 python scripts/check_draft.py --draft examples/draft_good.md --facts out/facts.json   # PASS
 python scripts/check_draft.py --draft examples/draft_bad.md  --facts out/facts.json   # FAIL
 ```
@@ -65,3 +65,5 @@ python scripts/check_draft.py --draft examples/draft_bad.md  --facts out/facts.j
 ## 许可
 
 脚本与文档为本次参赛原创。
+
+打包说明：示例运行日志使用 `examples/train-log.txt`。真实案例的 `.log` 仍按日志解析；编译与验收产生的原始文件留在工作区，不打入 Skill。

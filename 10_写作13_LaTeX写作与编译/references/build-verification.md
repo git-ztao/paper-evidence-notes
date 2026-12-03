@@ -20,3 +20,5 @@ GitHub 借鉴与实现：
 | [Microsoft Discovery / build-research-paper](https://github.com/microsoft/discovery/blob/main/skills/build-research-paper/SKILL.md)、[Tectonic](https://github.com/tectonic-typesetting/tectonic) | 提供可选的现代 TeX 引擎，按本地缓存运行；缺引擎/字体/宏包保留部分状态，不能把静态检查写成编译。 |
 
 本例文件为开发样例，不是官方测试答案。脚本为原项目改进，上游 Skill 不参与运行。
+
+多文件工程：遍历已解析的子文件核对模板必填项、文献引用、重复标签；按主文件目录解析声明的嵌套书目路径，勿将相邻但未加载的 .bib 当作答案来源。参考 [Tectonic](https://github.com/tectonic-typesetting/tectonic) 与 [biblatex](https://github.com/plk/biblatex) 的文件与构建约定。对 Tectonic 诊断保留其实际报错文件（含模板或宏包），不能把模板中的行号套到主文件。

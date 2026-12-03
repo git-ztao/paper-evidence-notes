@@ -202,6 +202,8 @@ def main(argv=None):
     ap.add_argument("--input", default="/input")
     ap.add_argument("--out", default="/app/output")
     ap.add_argument("--max-pages", type=int, default=400)
+    ap.add_argument("--ocr-lang", help="Optional offline Tesseract languages, e.g. chi_sim+eng")
+    ap.add_argument("--tessdata", help="Local directory with .traineddata")
     args = ap.parse_args(argv)
 
     case, case_note = load_case(args.input)
@@ -235,7 +237,7 @@ def main(argv=None):
         rel = os.path.relpath(path, args.input).replace(os.sep, "/")
         output = args.out if len(files) == 1 else os.path.join(args.out, "documents", "%03d" % index)
         try:
-            parsed = extract.parse(path, args.max_pages)
+            parsed = extract.parse(path, args.max_pages, args.ocr_lang, args.tessdata)
             cov = extract.coverage_report(parsed, parsed["src"])
             result = extract.build_result(path, parsed, cov, case_id=base_id)
             result["case_id"] = base_id

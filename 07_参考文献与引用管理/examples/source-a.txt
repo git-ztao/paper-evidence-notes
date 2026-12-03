@@ -1,2 +1,2 @@
-Fictional bench report A for a software test. This is not a paper.
+Title: Release Test A
 Under the test conditions, the release rate fell at 20 °C.
