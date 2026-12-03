@@ -1,70 +1,79 @@
-# introduction-related-work ｜ 引言与相关工作写作（二次迭代版）
+# introduction-related-work
 
-- 官方赛题：`product-arena-04-4b82ad21` ｜ 写作08 ｜ 引言与相关工作写作
-- 赛题抓手：**比较矩阵与空白推导链**；四关注点 = 立得住 / 分得清 / 说得实 / 对得上
-- 版本：`2.0.0`（2026-12-03 二次迭代）
-- 依赖：Python 3.9+ 标准库；不联网、无第三方包、无凭据、无预制答案
+写作08：引言与相关工作写作。赛题 ID：`product-arena-04-4b82ad21`。版本：3.0.0（2026-12-03）。
 
-## 这次迭代解决了什么
+本 Skill 将科研材料转换为可入稿的研究背景、相关工作、研究空白和本文贡献，并交付来源—段落—短引证据链、分组比较矩阵、空白推导链、贡献对照和参考文献表。正式事实依据仅为实际输入；示例均为合成接口测试。
 
-| 问题 | 处理 |
-|-|-|
-| frontmatter 含非标准字段 `agent_created` | 收敛为官方规范的 `name` + `description` 两字段 |
-| 「运行时把 Skill 复制到 `/app/submission`」的指令可能干扰评测目录 | 删除；Skill 只读 `/input`，只写 `/app/work` 与 `/app/output` |
-| 领域检查只查字段是否为空，抓不住「引用真实但不支持论断」 | 换成两阶段完整性门控 + 9 类阻断码，含短引原文比对 |
-| 脚本异常会向评测环境抛栈 | 所有子命令异常隔离，永远输出结构化 JSON、退出码 0，并降级 `status` |
-| `GITHUB_URL.txt` 指向非本人的 0 星仓库，且未指明本题位置 | 改为本人公开仓库中本题目录 + 第二行相对路径 |
-| 文档与赛题四关注点脱节 | 新增对齐表、schema、门控说明与端到端示例 |
+## 1. 主要行为
 
-## 目录
+- 按问题、方法或技术路线分组，在同一维度比较数据条件、结论、取舍和限制。
+- 元数据、方法、结论、限制分别绑定到所声明论文的具体段落，不允许跨来源或跨段匹配。
+- 空白复用已引工作的限制证据，区分共同限制、单一研究限制、冲突结论和未覆盖场景。
+- 贡献只能绑定本文材料中的方法、图表或实验结果，并记录适用范围。
+- 内部审计标记可渲染为数字、著者—年份或 LaTeX 引用，生成 `references.md`，LaTeX 模式另生成 `.bib`。
+- 未核验、冲突或缺失证据会阻断总体 `success`；脚本以非零退出码报告校验失败。
+- 自动填充已知语义的 `output_contract` 字段，核对受检 JSON 与交付 JSON 一致，并记录文件 SHA-256。
 
-```
-SKILL.md                              入口：触发条件、8 步工作流、门控、异常处理
-README.md                             本说明
-GITHUB_URL.txt                        公开作品链接（第一行链接，第二行 SKILL.md）
+## 2. 依赖与目录
+
+Python 3.9+ 标准库，无网络、第三方包或凭据依赖。PDF 可使用运行环境已有的 PyMuPDF 或 `pdftotext`；DOCX 正文使用标准库 ZIP/XML 解析。
+
+```text
+SKILL.md
 references/
-  method.md                          领域 schema、比较维度、四关注点判定规则
-  output-contract.md                 Harbor 运行契约与 result.json 字段
-  evaluation-alignment.md            赛题要求 → 交付物 → 检查项 → 评分维度 对照
+  method.md                    数据模式、写作规则、阻断码与语义边界
+  output-contract.md           Harbor 路径、状态、合同字段和文件校验
+  evaluation-alignment.md      评分细则与证据定位
+  benchmark-protocol.md        配对对照、盲评与消融方法
 scripts/
-  pipeline.py                       盘点 / 校验 / 组装 / 自测 / 演练
-  specialist.py                     预写作与成文两阶段领域门控
+  pipeline.py                  盘点、领域校验、引用渲染、组装和自测
+  specialist.py                来源限域与跨产物证据门控
+  benchmark.py                 no-Skill/Skill 配对运行及盲评汇总
 examples/
-  minimal.json                      合成最小示例（明确标注非正式结果）
-  end_to_end.md                     合成输入 → 调用 → 示意输出（明确标注非正式结果）
+  minimal.json                 合成接口示例
+  end_to_end.md                合成端到端调用说明
+GITHUB_URL.txt
 ```
 
-## 快速开始（本地复跑）
+## 3. 快速验证
+
+在本目录运行：
 
 ```bash
-cd <skill 目录>
-python -B scripts/pipeline.py --help
-python -B scripts/pipeline.py selftest        # 合成端到端 + 负面注入
-python -B scripts/specialist.py --selftest    # 门控正负例
-python -B scripts/pipeline.py demo \
-  --work /tmp/intro-demo/work --output /tmp/intro-demo/output
+python -B scripts/specialist.py --selftest
+python -B scripts/pipeline.py selftest
+python -B scripts/benchmark.py self-check
+python -B scripts/pipeline.py demo --work /tmp/intro-demo/work --output /tmp/intro-demo/output
 ```
 
-`selftest` 与 `demo` 只用合成材料，不消耗任何官方案例，也不产生分数。
+Windows 可将 `/tmp/intro-demo` 换成一个不存在的工作目录。`demo` 会真实写出合成产物；`self-check` 只验证 benchmark 的执行与聚合逻辑，不是写作质量对照。
 
-## 平台运行（Harbor）
+三条自测分别覆盖：
+
+| 工具 | 验证范围 |
+|-|-|
+| `specialist.py` | 正向证据图；跨来源/错段落短引、空语料、未决状态绕过、重复支撑、错误元数据、非本文贡献、数值篡改、缺字段、缺章节、无锚点和自定义语言标题 |
+| `pipeline.py` | 盘点到最终稿的完整流程、合同字段填充、全部文件存在、重复渲染一致、错误来源降级和缺输入阻断 |
+| `benchmark.py` | 配对目录、顺序平衡、日志和用量采集、盲评聚合、失败退出传播；全部使用合成进程 |
+
+退出码：0 通过；1 运行/自测错误；2 校验未通过或 `partial`；3 `blocked`。非零结果会保留结构化报告，不应被忽略。
+
+## 4. Harbor 调用
 
 ```bash
-# 1. 盘点并立即写出诚实的 partial result.json
-python scripts/pipeline.py inspect  --input /input --work /app/work --output /app/output
+# 1. 盘点并写出保底 result.json
+python /skills/weekly-skill/scripts/pipeline.py inspect \
+  --input /input --work /app/work --output /app/output
 
-# 2. 读 /app/work/{manifest.json,source_blocks.json,task.md}，在 work 目录建立：
-#    related_work_matrix.json / gap_and_contribution_map.json
-#    evidence_map.json / introduction_draft.md
-
-# 3. 预写作门控
-python scripts/specialist.py prewrite \
+# 2. Agent 阅读 task.md、case.json、manifest.json 和 source_blocks.json，
+#    按 references/method.md 写 related_work_matrix.json
+python /skills/weekly-skill/scripts/specialist.py prewrite \
   --matrix /app/work/related_work_matrix.json \
   --blocks /app/work/source_blocks.json \
   --report /app/work/gate_prewrite.json
 
-# 4. 成文门控
-python scripts/specialist.py postwrite \
+# 3. Agent 写 gap_and_contribution_map.json、evidence_map.json、introduction_draft.md
+python /skills/weekly-skill/scripts/specialist.py postwrite \
   --matrix /app/work/related_work_matrix.json \
   --gap-map /app/work/gap_and_contribution_map.json \
   --evidence /app/work/evidence_map.json \
@@ -72,71 +81,51 @@ python scripts/specialist.py postwrite \
   --blocks /app/work/source_blocks.json \
   --report /app/work/gate_postwrite.json
 
-# 5. 构造 /app/work/draft.json 后校验、组装
-python scripts/pipeline.py validate  --draft /app/work/draft.json --work /app/work --output /app/output
-python scripts/pipeline.py finalize  --draft /app/work/draft.json --work /app/work --output /app/output
+# 4. 修正报告后，直接校验规范工作文件、渲染引用并组装
+python /skills/weekly-skill/scripts/pipeline.py finalize \
+  --work /app/work --output /app/output
 ```
 
-所有路径都可由参数覆盖，便于在干净沙箱里复现同一流程。
+不再需要手工构造 `draft.json`。最终读取 `/app/output/result.json`、`introduction_related_work.md`、`references.md` 和两份报告。门控报告只证明可机器判定的事项；仍须逐句核对短引是否支持转述。
 
-## 五份交付物
+## 5. 最终产物
 
-| 文件 | 作用 |
+| 文件 | 内容 |
 |-|-|
-| `result.json` | 保留 case 的全部 `output_contract` 字段 + `case_id`/`status`/`sources`/`uncertainty`/`change_records`/`artifacts`/`validation` |
-| `introduction_draft.md` | 四部分齐备：研究背景 / 相关工作 / 研究空白 / 本文贡献 |
-| `related_work_matrix.json` | 分组比较矩阵，含作者、年份、来源、路线、问题、方法、数据、结论、局限、原文短引 |
-| `gap_and_contribution_map.json` | 空白推导链（限制 → 支撑工作 → 空白 → 本文如何填补）+ 贡献证据映射 |
-| `evidence_map.json` | 论断 → 引用 → 原文短引 的可回链锚点 |
+| `introduction_related_work.md` | 可入稿的四部分正文，无内部审计标记 |
+| `references.md` / `references.bib` | 与正文一致的参考文献 |
+| `introduction_draft.md` | 保留证据标记的审计稿 |
+| `related_work_matrix.json` | 文献覆盖、分组和逐字段来源短引 |
+| `gap_and_contribution_map.json` | 空白支持者、推论、适用范围和贡献链接 |
+| `evidence_map.json` | 正文句级证据、来源角色和未决事项 |
+| `citation_map.json` | 工作 ID—最终引用—元数据来源映射 |
+| `result.json` | 合同字段、状态、来源、未决项、变更与产物 |
+| `validation_report.json` / `domain_report.json` | 本地检查，不是官方分数 |
 
-另产出 `validation_report.json`、`domain_report.json`，均为本地校验记录，**不是官方分数**。
+## 6. 配对增益评估
 
-## 两阶段完整性门控
+```bash
+python -B scripts/benchmark.py run \
+  --case-dir /data/cases/case-001 \
+  --baseline-command 'agent --input "{case_dir}" --output "{output_dir}" --work "{work_dir}"' \
+  --skill-command 'agent --skill /skills/weekly-skill --input "{case_dir}" --output "{output_dir}" --work "{work_dir}"' \
+  --runs 3 --config @benchmark-config.json --output results/case-001
+```
 
-| 阶段 | 拦什么 | 典型阻断码 |
-|-|-|-|
-| `prewrite` | 矩阵残缺、无分组依据、短引不在原文、元数据缺失、维度不成比较 | `incomplete_schema`、`fabricated_reference`、`claim_not_supported`、`gap_not_derived`、`metadata_mismatch` |
-| `postwrite` | 四部分缺失、空泛铺垫、无证据夸大、空白未由限制推出、贡献无证据、锚点悬空 | `missing_section`、`generic_framing`、`contribution_unbacked`、`anchorless`、`incomplete_schema` |
+命令占位符为 `{case_dir}`、`{output_dir}`、`{work_dir}`、`{run_dir}`。每组运行可写 `usage.json`，记录模型请求、输入/输出 token、重试和人工修正。随后按 `references/benchmark-protocol.md` 进行独立盲评，并用 `aggregate` 在不重跑 Agent 的情况下汇总。
 
-任一阻断项存在时，`finalize` 自动把 `status` 从 `success` 降级为 `partial`，并在 `uncertainty` 写明原因。材料确实不足时把句子标 `unverified`/`blocked`，不编造引用。
+门控通过率只是过程指标，不能作为“写得更好”的循环证据。没有真实配对运行与盲评时，本包只声明提供评估工具，不声明已经取得质量或效率增益。
 
-## 异常处理
+## 7. 异常与限制
 
-| 情形 | 行为 |
-|-|-|
-| `/input` 缺失、`case.json`/`task.md` 为空 | 继续索引可见材料，`uncertainty` 记录，`status=blocked` |
-| PDF 无文字层 / 加密 / 无解析器 | 记 warning，相关块标 `unverified`，产出 `partial` |
-| 材料冲突 | 条目标 `conflict`，两种说法都保留 |
-| 非 UTF-8、超大文件、符号链接 | 跳过单文件并记 `uncertainty`，不中断流程 |
-| 脚本内部异常 | 输出结构化 `blocked` JSON，退出码 0，保留已有 `result.json` |
+- 空文献库或全部材料不可读：`blocked`，不生成正文。
+- 缺本文稿件、元数据、原文或实验依据：保留可完成部分，`partial`，不补造。
+- 只有一项相关工作：可记录 `single_limitation`，但不虚构共同空白或第二组。
+- 未知目标期刊：默认数字引用并注明未按特定期刊样式核验。
+- 非中英文：使用 `section_headings` 配置实际标题，原文短引保持原语言。
+- 扫描 PDF 需要外部 OCR；DOCX 复杂文本框、公式和批注不在保证范围内。
+- 数值检查不等于完整语义核验；文献代表性和写作质量需要独立评审。
 
-## 验证记录（本次迭代）
+## 8. 公开提交
 
-| 轮次 | 内容 | 结果 |
-|-|-|-|
-| R1 | 结构/合规静态评审：frontmatter、扩展名、编码、尺寸、路径依赖 | 通过 |
-| R2 | `pipeline.py selftest` + `specialist.py --selftest`：正面流程 + 3 类负面注入 | 通过 |
-| R3 | 干净沙箱端到端 `demo`：模拟 `/input`、`/app/work`、`/app/output` | 通过 |
-| R4 | 异常注入：缺输入目录、坏 PDF、非 UTF-8、31MB 超大文件、空 task、无效 draft、门控无参数 | 7/7 通过（均 exit=0 且保留保底结果） |
-| R5 | 平台侧 `--dry-run` 预检：challenge 对应、10 个 outputs、无 `skills` 夹带、无不支持扩展名 | 通过（`status=dry_run`），未创建 attempt |
-
-R1–R4 合计 29 项检查全部通过，其中 R2 覆盖 11 类负面注入（伪造短引、虚构来源、无依据空白、贡献无定位、字段缺失、元数据缺失、锚点缺失、悬空锚点、空泛铺垫、缺章节等），均被对应阻断码拦截。
-
-**边界说明**：上述验证能排除提交包自身的格式与运行问题；平台评测侧的裁判服务不可用（回执中的 `JudgeUnavailable`）或独立评测器内部异常（`RuntimeError`，平台未公开堆栈）不属于 Skill 可控制的范围。
-
-详细对照见 `references/evaluation-alignment.md`。
-
-## 借鉴来源（公开 GitHub 项目）
-
-| 项目 | 量级 | 借鉴点 |
-|-|-|-|
-| `anthropics/skills` | 约 17–20 万星 | frontmatter 仅 `name`/`description`；重材料放 `references/`；脚本可直接执行 |
-| `Imbad0202/academic-research-skills` | 约 5 万星 | Stage 2.5 / 4.5 完整性门控；论断级引用锚点；`claim-not-supported` / `anchorless` / `fabricated-reference` 等 HIGH-WARN 分类；人工判断点保留 |
-| `Yuan1z0825/nature-skills` | 约 3.4 万星 | 参考文献多源交叉核验、证据链卡片 |
-| `stanford-oval/storm` | 约 3 万星 | 预写作组织（大纲/矩阵）与正式写作两阶段分离 |
-
-以上均为设计思路借鉴，未复制其代码或内容；本包脚本为纯标准库独立实现。
-
-## 提交边界
-
-只提交本 Skill 与必要 UTF-8 文本资源，不附预制正式答案、虚构分数或运行日志。三个固定案例、基线对照与评测结果由组织方提供。`GITHUB_URL.txt` 需在未登录浏览器窗口可打开，否则附加分记 0。
+`GITHUB_URL.txt` 第一行为本题目录，第二行为 `SKILL.md`。本地修改必须同步到该公开地址，并在未登录窗口检查。不要提交固定官方案例答案、虚构分数、凭据、二进制文件或隐藏测试材料。

@@ -1,68 +1,111 @@
-# Runtime output contract（Harbor）
+# Harbor 运行与输出契约
 
-## 1. 位置与职责
+## 1. 路径和命令
 
 | 项 | 约定 |
 |-|-|
-| Skill 安装位置 | `/skills/weekly-skill`（由评测环境完成，Skill 自身不写该路径） |
-| 原始输入 | `/input/case.json`、`/input/task.md` 与 `/input` 下的真实材料 |
-| 工作目录 | `/app/work`（索引、中间 JSON、草稿、门控报告） |
-| 最终产物 | `/app/output`，含 `result.json` 与五份交付物 |
-| 提交根 | `/app/submission/SKILL.md` 由提交包提供；**运行时不得写入 `/app/submission`**，避免干扰评测装配 |
+| Skill 安装位置 | `/skills/weekly-skill`，由评测环境装配；脚本不写该目录 |
+| 原始输入 | `/input/case.json`、`/input/task.md` 和材料文件 |
+| 中间产物 | `/app/work` |
+| 最终产物 | `/app/output` |
+| 提交包 | `/app/submission/SKILL.md` 及必要文本资源；运行时不修改 |
 
-必须在读完 `/input/case.json`、`/input/task.md` 和每一份真实材料之后再动手，不得依据文件名、题目标签或 `examples/` 里的合成内容推断答案。
+标准顺序：
 
-## 2. `result.json`
+```bash
+python /skills/weekly-skill/scripts/pipeline.py inspect --input /input --work /app/work --output /app/output
+# Agent 读材料并写四份规范工作文件，运行 prewrite/postwrite 并修正
+python /skills/weekly-skill/scripts/pipeline.py finalize --work /app/work --output /app/output
+```
 
-必须保留 case 原始 `output_contract` 的**每一个字段**，并追加：
+`validate` 只复核工作区领域文件：
 
-| 字段 | 要求 |
+```bash
+python /skills/weekly-skill/scripts/pipeline.py validate --work /app/work --output /app/output
+```
+
+旧版手工构造 `draft.json` 的流程已取消。`finalize` 直接读取并校验工作区规范文件，避免“校验的是 A、交付的是 B”。
+
+## 2. 退出码与状态
+
+| 退出码 | 含义 | Agent 行为 |
+|-|-|-|
+| 0 | 当前命令通过；`finalize` 时可接受 `success` | 复读产物 |
+| 1 | 脚本运行异常或自测失败 | 保留保底结果，读取错误并修复 |
+| 2 | 校验未通过或 `partial` | 按阻断码修正；无法修正则诚实交付 |
+| 3 | 无材料或 `blocked` | 停止依赖材料的写作步骤 |
+
+脚本不再以“所有失败都退出 0”掩盖错误。异常仍以 JSON 返回，并尽量保留已有 `result.json`。
+
+`status` 规则：
+
+- `success`：领域门控通过、规范文件可渲染、所有文件写入并复核、`case_id` 可验证、完整有效的 `inspection_record.json` 表明输入无未解决解析失败、合同字段均已映射或显式保留，且 `run_metadata.requested_status=success`。删除或损坏盘点记录会失败关闭为 `partial`。
+- `partial`：仍有可读材料或部分产物，但存在未决证据、门控失败、合同缺口或写入问题。
+- `blocked`：没有可读证据块，或关键运行条件不成立。
+
+## 3. `result.json`
+
+保留原 `case_id` 和 `output_contract`，并包含：
+
+| 字段 | 内容 |
 |-|-|
-| `case_id` | 原样取自 case，禁止编造 |
-| `status` | `success` / `partial` / `blocked`；宁可降级，不得高报 |
-| `sources` | 用到的文件、source ID、段落 ID、位置 |
-| `uncertainty` | 缺失、歧义、冲突、未核验项；必须具体 |
-| `change_records` | 实际动作、使用的工具、真实结果 |
-| `artifacts` | 实际写到 `/app/output` 的相对路径列表 |
-| `validation` | 本地 schema/证据/领域检查结果，**不是官方分数** |
+| `status` | `success` / `partial` / `blocked` |
+| `sources` | 实际使用块的 `source_id`、`paragraph_id`、`location`、页码和章节；不再截断为前 100 块 |
+| `uncertainty` | 盘点警告、材料缺口、未决证据、合同未映射字段和写入错误的合并结果 |
+| `change_records` | `inspect`、Agent 在 `run_metadata` 中记录的真实动作、`finalize` 实际结果 |
+| `artifacts` | 实际写入的相对文件名 |
+| `validation` | 本地通过状态、检查数和阻断项；不是官方分数 |
+| `output_contract` | 原始合同对象，不被草稿或运行元数据覆盖 |
 
-`pipeline.py inspect` 在盘点后立即写入一份诚实的 `partial` `result.json`；后续任一步失败，这份结果仍然存在。`finalize` 在校验或门控未通过时自动把 `success` 降级为 `partial` 并追加 `uncertainty` 说明。
+合同声明的顶层字段按字段名填充：
 
-## 3. 产物清单
-
-| 文件 | 说明 |
+| 字段名包含 | 填充内容 |
 |-|-|
-| `result.json` | 见上 |
-| `introduction_draft.md` | 四部分齐备的引言与相关工作 |
-| `related_work_matrix.json` | 分组比较矩阵 |
-| `gap_and_contribution_map.json` | 空白推导链 + 贡献证据映射 |
-| `evidence_map.json` | 论断—引用—原文回链 |
-| `validation_report.json` | 本地 schema/证据检查 |
-| `domain_report.json` | 两阶段领域门控报告（含阻断码） |
+| `matrix` | 比较矩阵对象或 JSON 字符串，保持原字段类型 |
+| `evidence` / `anchor` | 证据图对象或 JSON 字符串 |
+| `gap` / `contribution` | 空白—贡献图对象或 JSON 字符串 |
+| `reference` / `bibliograph` | 参考文献文本 |
+| `main_result` / `draft` / `introduction` / `related_work` / `markdown` / `text` | 渲染后的最终稿 |
 
-## 4. 资源约束（提交包）
+无法映射的字段会列入 `unfilled_contract_fields` 并阻止 `success`，无论原值为空还是 `TODO` 等占位符。Agent 应先阅读实际合同；确需原样保留的合同字段必须显式列入 `run_metadata.contract_passthrough`，并在 `run_metadata.uncertainty` 中说明理由。不得随意改名、删除字段或用非空占位符绕过映射。
 
-- 最多 **50 个 UTF-8 文本文件**，单个 **≤500 KB**，总量 **≤2 MB**，不允许符号链接。
-- 只使用平台允许的纯文本扩展名；运行时输入可以是 PDF/Office，但 Skill 资源必须是文本。
-- 运行时产物可以是二进制；提交包内不行。
-- 需要可编辑 Office / 幻灯片 / 图表产物时，按任务要求附真实渲染的 PDF/PNG 预览；本赛题不要求。
+## 4. 规范工作文件和最终产物
 
-## 5. 执行预算
+工作区必须包含：
 
-64 次模型请求、900 秒、单次响应 16384 tokens（含推理）。因此：
+- `related_work_matrix.json`
+- `gap_and_contribution_map.json`
+- `evidence_map.json`
+- `introduction_draft.md`
+- `source_blocks.json`、`case.json`、`inspection_record.json`
+- 可选 `run_metadata.json`：`requested_status`、`uncertainty`、`change_records`、`contract_passthrough`
 
-- 先落盘 `partial` 结果，再逐步改进，不要把所有工作压到最后一步。
-- 脚本不承担需要领域判断的润色/改写，只做可判定的检查，保证可复现、低耗时。
-- 门控失败时优先修正最少的条目，不重跑整个流程。
+输出目录包含：
 
-## 6. 真实性与安全
+| 文件 | 验证方式 |
+|-|-|
+| `introduction_related_work.md` | 不含内部标记，引用格式与矩阵一致 |
+| `introduction_draft.md` | 与接受门控的工作稿一致 |
+| `related_work_matrix.json`、`gap_and_contribution_map.json`、`evidence_map.json` | 写后重新读取并与工作区对象比较 |
+| `references.md`、`citation_map.json` | 覆盖矩阵中的工作并保留来源映射 |
+| `references.bib` | 仅 LaTeX 引用模式生成 |
+| `domain_report.json` | 预写作与成文的合并门控结果 |
+| `validation_report.json` | 领域结果、合同、写入和文件 SHA-256 |
+| `result.json` | 最终汇总 |
 
-- 实际输入文件与原文是唯一依据；不补造数据、不虚构基准分数、不伪造软件状态。
-- 不提交预制正式答案、隐藏案例输出、虚构日志。
-- 不在产物中暴露 API token、凭据、隐藏测试或作者本机私有路径。
-- `examples/` 中所有内容都显式标注为合成示例，不得冒充正式案例结果。
-- 不联网；无法核验的 DOI / 元数据一律标 `unverified` 并写入 `uncertainty`。
+写入采用同目录临时文件替换，拒绝覆盖符号链接。只有实际写入的文件进入 `artifacts`。
 
-## 7. 公开链接
+## 5. 输入解析边界
 
-提交根目录放 `GITHUB_URL.txt`：第一行是未登录即可打开的 GitHub 链接（一个仓库含多个作品时指向本题作品所在位置），第二行写提交目录内的相对文件路径（通常为 `SKILL.md`）。链接无效则该附加项记 0，其余评分照常。
+- 文本严格按 UTF-8 解码；非法编码不会被替换字符静默掩盖。
+- JSON 材料保留字段路径前缀；正文段落按空行切分。
+- PDF 优先使用环境已有的 PyMuPDF，其次 `pdftotext`；无文字层时明确请求 OCR 或降级。
+- DOCX 使用标准库 ZIP/XML 提取普通正文段落；复杂对象不保证完整。
+- 段落 ID 在同一来源内全局递增，跨 PDF 页面不重复。
+- 非 UTF-8、损坏、超大、符号链接和不支持格式逐文件记录，不使其他可读材料失效。
+
+## 6. 提交与预算
+
+提交包最多 50 个 UTF-8 文本文件，单文件 ≤500 KB，总量 ≤2 MB，不允许符号链接。执行预算为 64 次模型请求、900 秒、单次响应 16384 tokens（含推理）。因此先写保底结果，再按阻断码做局部修正，避免最后一次性组装。
+
+不得提交预制正式答案、隐藏案例输出、虚构基准、伪造运行记录或凭据。`examples/` 和 `demo` 均为合成接口示例。GitHub 附加项要求根目录 `GITHUB_URL.txt` 第一行为未登录可访问链接，第二行为本题相对文件路径；本地修改只有同步到该公开地址后，评审才能看到新版。
