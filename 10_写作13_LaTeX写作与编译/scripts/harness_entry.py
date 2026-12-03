@@ -357,13 +357,50 @@ def merged_scan(main_path, root, limit=80):
     return texscan.scan_source(texscan.Source(main_path, combined))
 
 
+def _early_failure(out_dir, reason, code):
+    """Persist an honest result.json before an unusable invocation returns.
+
+    A bare non-zero return with no artifact is read by standalone verifiers as
+    an evaluation error. Keep the exit semantics, but always leave a
+    contract-shaped record describing why nothing was produced.
+    """
+    result = {
+        "case_id": "latex-case",
+        "skill": {"name": NAME, "version": VERSION},
+        "question": None,
+        "status": "error", "status_reason": [reason],
+        "inputs": {}, "build": {}, "checks": {}, "refs": {}, "diff": None,
+        "findings": [{"code": code, "severity": "error", "file": None,
+                      "line": None, "col": None, "snippet": "", "message": reason,
+                      "root_cause": "入口参数或运行环境不可用",
+                      "fix": "提供真实输入工程与独立输出目录后重跑",
+                      "evidence": "入口级前置校验"}],
+        "artifacts": ["result.json"], "project": {}, "repro": {"verified": False},
+        "uncertainty": [{"kind": "input_unusable", "note": reason}],
+        "sources": [],
+        "change_log": [{"action": "aborted", "note": "未声称完成修改或编译"}],
+    }
+    try:
+        _write_final_result(out_dir, result, {}, {})
+    except Exception as exc:
+        sys.stderr.write("fallback result.json could not be written: %s: %s\n"
+                         % (type(exc).__name__, exc))
+    return result
+
+
 def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4, *, main_name=None,
         original_name=None, revised_name=None, case_file=None, overrides=None, bundle=None,
         static_only=False, build_budget=600, baseline_dir=None):
-    input_dir = os.path.abspath(input_dir)
-    out_dir = os.path.abspath(out_dir)
+    # Normalise to canonical real paths. os.walk / Path.resolve() may yield a
+    # long path while the caller supplied a Windows 8.3 short path (or a
+    # symlink); every later Path.relative_to(input_dir) would then raise
+    # ValueError mid-run. Canonicalising once here keeps all of them valid.
+    input_dir = os.path.realpath(os.path.abspath(input_dir))
+    out_dir = os.path.realpath(os.path.abspath(out_dir))
     if not os.path.isdir(input_dir):
         sys.stderr.write("input directory does not exist: %s\n" % input_dir)
+        _early_failure(out_dir, "input directory does not exist: %s" % input_dir,
+                       "INPUT_MISSING")
         return 2
     if os.path.exists(out_dir) and not os.path.isdir(out_dir):
         # Writing "into" a regular file raises IsADirectoryError deep inside
