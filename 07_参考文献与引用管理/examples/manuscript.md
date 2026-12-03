@@ -1,9 +1,5 @@
-# Release study (fictional test)
+# 合成示例稿件
 
-At 20 °C the release rate fell [7]. A cold buffer increased the lag time.
+> 本文件仅为合成最小调用示例，不是正式案例、真实论文或基准结果。
 
-## References
-[7] Example entry.
-
-## Appendix
-Figure A. The release rate fell at 20 °C [3].
+方法 A 在示例条件下完成引用解析[1]。方法 B 在示例条件下完成编号同步[2]。后续条目重复描述了同一项方法 B 工作[3]。

@@ -1,0 +1,23 @@
+{
+  "notice": "SYNTHETIC EXPECTED SUMMARY ONLY; not an official case result, score, or benchmark. Run the command in SKILL.md to reproduce the actual outputs.",
+  "case_id": "SYNTHETIC-EXAMPLE",
+  "inputs": [
+    "examples/manuscript.md",
+    "examples/library.json",
+    "examples/metadata_snapshot.json",
+    "examples/reviews.json"
+  ],
+  "expected_summary": {
+    "records_before": 3,
+    "records_after": 2,
+    "errors": 0,
+    "merged_record_ids": ["synthetic-b1", "synthetic-b2"],
+    "citation_markers_after": ["[1]", "[2]", "[2]"]
+  },
+  "required_artifacts": [
+    "manuscript_revised.md",
+    "references_reconciled.json",
+    "citation_audit.json",
+    "duplicate_candidates.json"
+  ]
+}

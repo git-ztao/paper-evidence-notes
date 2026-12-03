@@ -1,2 +1,0 @@
-Title: Release Test B
-In the release test, the cold buffer increased the lag time.

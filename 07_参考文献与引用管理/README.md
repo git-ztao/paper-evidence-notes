@@ -1,21 +1,109 @@
-# 第 7 题 · 参考文献与引用管理
+# 参考文献与引用管理 Skill
 
-版本 1.0.0 · 题目 `product-arena-03-429cc14d`。需要 Python 3.10+，核心流程不需 `pip`、账户、密钥或联网。把本目录作为完整 Skill 加载；入口为 `SKILL.md`，脚本通过相对同目录的导入工作。可按下面的源码方式复跑。
+- 赛题：写作 04｜参考文献与引用管理
+- Challenge ID：`product-arena-03-429cc14d`
+- 目标：在真实稿件与文献库上完成引用定位、编号同步、可解释去重、格式转换、独立来源核验和逐句支持性审查，并保留完整回链。
 
-```sh
-python -B scripts/citations.py prepare --plan examples/plan.json --to work/prepared.json
-python -B scripts/citations.py apply --plan examples/plan.json --case examples/case.json --out work/example-output
-python -B scripts/citations.py check --out work/example-output --case examples/case.json
+## 文件结构
+
+- `SKILL.md`：触发条件、六类任务流程、异常边界、最小示例和提交硬门槛。
+- `scripts/citation_core.py`：统一记录模型、BibTeX/RIS/JSON/顺序编码解析、引用抽取、去重、重编号、元数据比对和格式渲染。
+- `scripts/specialist.py`：`audit`、`apply`、`convert`、`selftest` 命令。
+- `scripts/pipeline.py`：真实输入发现、SHA-256 清单、证据锚点与输出契约校验、最终产物落地。
+- `scripts/preflight.py`：提交文件类型、大小、路径、frontmatter、引用资源和 GitHub 链接检查。
+- `scripts/test_skill.py`：合成回归测试，不含正式案例或预制答案。
+- `references/method.md`：记录结构、重复判据、快照与论断审查规则。
+- `references/output-contract.md`：Harbor 输出字段、`success` 门槛和提交包边界。
+- `examples/`：明确标注的合成最小输入与示意结果。
+- `GITHUB_URL.txt`：本题在公开仓库中的具体目录，而非仓库泛链接。
+
+## 环境与依赖
+
+Python 3.9+，全部核心脚本仅使用标准库，无需安装包或 API 密钥。PDF 解析可选 PyMuPDF 或 `pdftotext`；扫描件 OCR、Office/TeX 渲染使用运行环境已有工具。独立元数据核验需要可访问的真实来源或题面提供的独立快照；离线时输出 `unverified`，不伪造检索结果。
+
+## 最小调用
+
+在本目录运行：
+
+```bash
+python scripts/specialist.py apply \
+  --manuscript examples/manuscript.md \
+  --library examples/library.json \
+  --snapshot examples/metadata_snapshot.json \
+  --reviews examples/reviews.json \
+  --output-dir ../reference-skill-example-output \
+  --target-format bibtex
 ```
 
-这里的 `examples` 是专门构造、带虚构书目信息的最小演示，不是三份官方案例，也不能用其材料支持真实论文。**示意输出**：原文 `At 20 °C the release rate fell [7].` 在核对实验条件、同文献不同导出后成为 `At 20 °C the release rate fell [1].`；同一论文在附录再次出现仍为 `[1]`。编辑另外一个有据可循的句子后，新文献是 `[2]`。演示没有真正的外部登记记录，因此预期 `case_status: partial`；`check` 验证的是实际制品内部一致性。
+示意输出：3 条合成记录归并为 2 条，正文 `[3]` 与 `[2]` 指向同一保留记录，最终结构错误为 0。该结果只说明接口流程，不是正式案例结果或分数。
 
-实际使用先读任务与稿件，按 [字段契约](references/plan.md) 做运行计划，准备后查看原始定位和候选引用，再逐句读支持材料。核心输出是 `manuscript.md`（可继续编辑）、`references.csl.json`（顺序编码制时按首次引用排列）、`citation-audit.json`（原始库快照、合并依据、来源曲线与未用条目、定位与逐条操作）、`changes.diff`（原稿到修改稿）和 Harbor `result.json`。选择精确 CSL 时还提供保留 cite key 的 `manuscript-keyed.md`。参考文献条目只从真正用到的 work ID 生成，不用的库记录仍在审计中。
+## 真实案例调用
 
-判重脚本只识别同 DOI 且无明显冲突，或同标准化标题、第一作者、年份、类型且无书刊名冲突；不凭同一作者、关键词或相似度并库。显式同一工作/出版版本合并另记准确凭据、来源与旧条目；不会把预印本的页码或结果复制到出版版。证据文件用行号与 SHA-256 锁定版本，程序复核引文字符与引用位置，Agent 负责科学语义判断。DOI 能找到只代表可发现；联合标题与作者或年份才允许填缺，原始冲突保持可见。
+```bash
+# 1. 建立输入哈希、证据区块和早期 partial result.json
+python /skills/weekly-skill/scripts/pipeline.py inspect \
+  --input /input --work /app/work --output /app/output
 
-来源核验可使用同步登记快照，也可在许可时运行 `python -B scripts/lookup_doi.py --out work/registry.json DOI...`，最多传送 20 个 DOI，不上传稿件。联网错误、错配和缺失与“无法核对支持”分别报告。旧编号未检查时以 cite key 先出安全草稿；损坏或不可读的库记录、缺源、未知字段和无法渲染都要明确给出边界。见 [格式与依赖](references/formats.md)。
+# 2. 初始审查；--library 可重复，省略时读取稿件内嵌文献表
+python /skills/weekly-skill/scripts/specialist.py audit \
+  --manuscript /input/manuscript.md --library /input/library.ris \
+  --output /app/work/citation_audit.initial.json
 
-参考思路与实现差异：从 [K-Dense Citation Management](https://github.com/K-Dense-AI/claude-scientific-writer/blob/main/.claude/skills/citation-management/SKILL.md) 借鉴登记元数据核验和文献库清洗；从 [EricssonResearch Bibliography Management](https://github.com/EricssonResearch/academic-writing-review/blob/main/skills/bibliography-management/SKILL.md) 借鉴引用与文献表双向一致性及标识符身份交叉核对；从 [CiteCheck](https://github.com/color4-alt/CiteCheck) 借鉴格式、可检索性与语义相关分开判定。这里增加原稿精确锚点、源段落锁定、当前稿件的确定性编号重排、逐字段来源和变更记录。上述仓库不参与运行，未复制上游代码，也不存在以这些项目或合成示例自称已获得白板增益的结果。
+# 3. 独立检索并保存快照、逐引用点填写 reviews 后复核
+python /skills/weekly-skill/scripts/specialist.py audit \
+  --manuscript /input/manuscript.md --library /input/library.ris \
+  --snapshot /app/work/metadata_snapshot.json \
+  --reviews /app/work/reviews.json --require-resolved \
+  --output /app/work/citation_audit.reviewed.json
 
-打包说明：演示库以 `library-ris.txt` 保存原始 RIS 纯文本，并在计划中显式声明 `format: ris`；真实输入仍可直接使用 `.ris`。提交只选择本题 Skill 根目录，转出的文献库与测试产物另存工作区。
+# 4. 只执行安全归并和同步修改；RIS 导出仅作为运行时产物
+python /skills/weekly-skill/scripts/specialist.py apply \
+  --manuscript /input/manuscript.md --library /input/library.ris \
+  --snapshot /app/work/metadata_snapshot.json --reviews /app/work/reviews.json \
+  --output-dir /app/output --style gbt7714 --target-format ris
+
+# 5. 按 references/output-contract.md 构造 draft.json 后验证
+python /skills/weekly-skill/scripts/pipeline.py validate \
+  --draft /app/work/draft.json --work /app/work --output /app/output
+python /skills/weekly-skill/scripts/pipeline.py finalize \
+  --draft /app/work/draft.json --work /app/work --output /app/output
+```
+
+所有校验失败均返回退出码 2。失败时先读报告并修复真实原因；仍无法完成则保留 `partial` 或 `blocked`，不得手工改成通过。
+
+## 输出解释
+
+- `manuscript_revised.md`：同步后的可编辑稿件；TeX 输入另交 `.tex`。
+- `references_reconciled.json`：最终记录、来源 ID、归并和编号变更。
+- `citation_audit.json`：全部引用点、论断上下文、支持性证据、独立元数据逐字段比对、结构问题和交叉引用。
+- `duplicate_candidates.json`：精确/模糊/版本候选及是否允许自动归并。
+- `result.json`：原始输出字段、状态、来源、不确定性、变更记录和实际产物。
+- `validation_report.json`：本地门槛结果，不代表官方评分。
+
+## 本地多轮验证
+
+```bash
+python scripts/test_skill.py
+python scripts/pipeline.py selftest
+python scripts/specialist.py selftest
+python scripts/preflight.py --root . --check-github
+```
+
+当前 40 项测试覆盖 BibTeX 嵌套字段与角色、RIS 续行/终止/角色/备注、引用范围和上下文、精确归并与幂等重编号、预印本候选、作者顺序差异、论断证据门槛、格式往返、失败退出码和 `.ris` 提交拦截；另含原始段落锚点、合同类型、篡改快照、硬链接及完整 `inspect → apply → finalize` 对抗测试。所有测试材料均为合成数据。
+
+## 提交：避免“未出分/格式不匹配”
+
+上次失败的直接原因是自动收集把 `outputs/examples/library.ris` 和 `results/examples/library.ris` 作为 Skill 资源提交。修复不能只删除两个文件，还要隔离运行产物并关闭无关自动打包：
+
+```bash
+python scripts/preflight.py --root <clean-skill-directory> --check-github
+playground submit --challenge-id product-arena-03-429cc14d \
+  --outputs <clean-skill-directory> --trace <real-session-log.jsonl> \
+  --harness claude-code --no-auto-skills --dry-run
+```
+
+只有官方 dry-run 通过后再去掉 `--dry-run` 正式提交。`<clean-skill-directory>` 只能包含本 Skill 的必要文本资源，不得包含 `/app/output`、`outputs/`、`results/`、缓存或 RIS 示例。`preflight.py` 对这些情况失败关闭；它不能替代官方平台预检，也不能预先保证科学评分。
+
+## 方法借鉴
+
+统一 BibTeX 记录处理与 DOI/数据库核验流程参考 K-Dense-AI/claude-scientific-writer；逐字段独立记录比对、论断—来源分离和失败关闭思想参考 wanshuiyin/Auto-claude-code-research-in-sleep。当前实现为本题独立编写的标准库代码，没有复制上述项目脚本，也不引入其依赖。

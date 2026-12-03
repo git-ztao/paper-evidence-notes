@@ -1,0 +1,38 @@
+{
+  "notice": "SYNTHETIC INDEPENDENT-SNAPSHOT DEMONSTRATION ONLY; no network retrieval or real publication is claimed.",
+  "records": [
+    {
+      "id": "snapshot-a",
+      "title": "Synthetic Citation Parsing",
+      "authors": ["Example, Alice"],
+      "year": "2024",
+      "venue": "Synthetic Journal",
+      "doi": "10.0000/synthetic.a",
+      "source_id": "synthetic-source-a",
+      "url": "https://example.invalid/synthetic-a",
+      "retrieved_at": "synthetic-example"
+    },
+    {
+      "id": "snapshot-b",
+      "title": "Synthetic Reference Numbering",
+      "authors": ["Example, Bob"],
+      "year": "2025",
+      "venue": "Synthetic Journal",
+      "doi": "10.0000/synthetic.b",
+      "source_id": "synthetic-source-b",
+      "url": "https://example.invalid/synthetic-b",
+      "retrieved_at": "synthetic-example"
+    },
+    {
+      "id": "snapshot-b-duplicate",
+      "title": "Synthetic Reference Numbering",
+      "authors": ["Example, Bob"],
+      "year": "2025",
+      "venue": "Synthetic Journal",
+      "doi": "10.0000/synthetic.b",
+      "source_id": "synthetic-source-b",
+      "url": "https://example.invalid/synthetic-b",
+      "retrieved_at": "synthetic-example"
+    }
+  ]
+}

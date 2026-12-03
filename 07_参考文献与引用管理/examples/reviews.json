@@ -1,0 +1,29 @@
+{
+  "notice": "SYNTHETIC REVIEW DEMONSTRATION ONLY; quotes refer only to the synthetic example sources.",
+  "reviews": [
+    {
+      "occurrence_id": "cite-0001",
+      "support_status": "supported",
+      "evidence_quote": "Synthetic Citation Parsing demonstrates the example parsing operation.",
+      "evidence_location": "synthetic-source-a, abstract, sentence 1",
+      "source_id": "synthetic-source-a",
+      "rationale": "The synthetic sentence directly describes the parsing operation in the example claim."
+    },
+    {
+      "occurrence_id": "cite-0002",
+      "support_status": "supported",
+      "evidence_quote": "Synthetic Reference Numbering demonstrates the example numbering operation.",
+      "evidence_location": "synthetic-source-b, abstract, sentence 1",
+      "source_id": "synthetic-source-b",
+      "rationale": "The synthetic sentence directly describes the numbering operation in the example claim."
+    },
+    {
+      "occurrence_id": "cite-0003",
+      "support_status": "supported",
+      "evidence_quote": "Synthetic Reference Numbering demonstrates the example numbering operation.",
+      "evidence_location": "synthetic-source-b, abstract, sentence 1",
+      "source_id": "synthetic-source-b",
+      "rationale": "The third example citation points to the same synthetic work and supports only the duplicate-description statement."
+    }
+  ]
+}

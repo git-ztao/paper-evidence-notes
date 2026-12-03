@@ -1,0 +1,35 @@
+{
+  "notice": "SYNTHETIC EXAMPLE ONLY; identifiers and records are not real publications.",
+  "records": [
+    {
+      "id": "synthetic-a",
+      "original_number": 1,
+      "entry_type": "article",
+      "title": "Synthetic Citation Parsing",
+      "authors": ["Example, Alice"],
+      "year": "2024",
+      "venue": "Synthetic Journal",
+      "doi": "10.0000/synthetic.a"
+    },
+    {
+      "id": "synthetic-b1",
+      "original_number": 2,
+      "entry_type": "article",
+      "title": "Synthetic Reference Numbering",
+      "authors": ["Example, Bob"],
+      "year": "2025",
+      "venue": "Synthetic Journal",
+      "doi": "10.0000/synthetic.b"
+    },
+    {
+      "id": "synthetic-b2",
+      "original_number": 3,
+      "entry_type": "article",
+      "title": "Synthetic Reference Numbering",
+      "authors": ["Example, Bob"],
+      "year": "2025",
+      "venue": "Synthetic Journal",
+      "doi": "10.0000/synthetic.b"
+    }
+  ]
+}

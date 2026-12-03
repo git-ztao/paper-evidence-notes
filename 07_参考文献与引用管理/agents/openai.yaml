@@ -1,4 +1,0 @@
-interface:
-  display_name: "Citation Management"
-  short_description: "Reconcile citations and reference records in a manuscript"
-  default_prompt: "Use $citation-management to reconcile the manuscript and bibliography and produce an auditable edit."
