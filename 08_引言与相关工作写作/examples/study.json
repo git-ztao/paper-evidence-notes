@@ -1,7 +1,0 @@
-{
-  "scope": "Synthetic pulse streams only.",
-  "method": "The same pulse generator was used to test both detectors under abrupt drift.",
-  "results": {
-    "Table 1": "The threshold detector recovered in 8 cycles and the rolling-window detector in 5 cycles under abrupt drift. These are descriptive values from the synthetic pulse streams."
-  }
-}

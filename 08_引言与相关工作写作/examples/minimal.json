@@ -1,0 +1,72 @@
+{
+  "notice": "SYNTHETIC MINIMAL EXAMPLE ONLY - not an official case input, output, score, or benchmark result. All names, claims and numbers below are invented for interface illustration.",
+  "case_id": "SYNTHETIC-EXAMPLE",
+  "purpose": "Show the minimum shape of each intermediate artifact. See end_to_end.md for the runnable walkthrough.",
+  "sample_inputs": [
+    {
+      "path": "input/case.json",
+      "content": {"case_id": "SYNTHETIC-EXAMPLE", "output_contract": {"main_result": ""}}
+    },
+    {
+      "path": "input/p1.md",
+      "content": "Graph networks use message passing and are limited to small graphs under 100 nodes."
+    },
+    {
+      "path": "input/p2.md",
+      "content": "Transformer encoders scale to long sequences but require large labelled datasets."
+    }
+  ],
+  "sample_matrix_row": {
+    "work_id": "W1",
+    "authors": "A. Author et al. (fictional)",
+    "year": "2024",
+    "venue_source": "SYNTHETIC VENUE",
+    "route": "message passing",
+    "problem": "large-graph scalability",
+    "method": "neighbourhood aggregation",
+    "data_or_setting": "graphs under 100 nodes",
+    "conclusion": "accuracy holds at small scale",
+    "limitation": "limited to small graphs under 100 nodes",
+    "source_id": "p1.md",
+    "quote": "Graph networks use message passing and are limited to small graphs under 100 nodes."
+  },
+  "sample_gap": {
+    "observed_limitation": "limited to small graphs under 100 nodes",
+    "supported_by": ["W1", "W2"],
+    "inferred_gap": "no evaluation on 1,000-node graphs without large labels",
+    "addressed_by": "we evaluate condition X on 1,000-node graphs"
+  },
+  "sample_contribution": {
+    "claim": "we evaluate 1,000-node graphs",
+    "evidence_location": "Table 2",
+    "source_id": "own.md",
+    "scope_limit": "only condition X",
+    "status": "reported"
+  },
+  "sample_anchor": {
+    "anchor_id": "E1",
+    "claim": "graph methods are limited to small graphs",
+    "source_id": "p1.md",
+    "paragraph_id": "p0001",
+    "location": "p1.md:p0001",
+    "quote": "Graph networks use message passing and are limited to small graphs under 100 nodes.",
+    "status": "reported"
+  },
+  "sample_item": {
+    "claim": "Example only: graph methods are limited to small graphs.",
+    "source_id": "p1.md",
+    "paragraph_id": "p0001",
+    "location": "p1.md:p0001",
+    "quote": "Graph networks use message passing and are limited to small graphs under 100 nodes.",
+    "status": "reported"
+  },
+  "required_artifacts": [
+    "result.json",
+    "introduction_draft.md",
+    "related_work_matrix.json",
+    "gap_and_contribution_map.json",
+    "evidence_map.json"
+  ],
+  "expected_status_on_clean_run": "success",
+  "expected_status_if_quote_is_fabricated": "partial with blocking code claim_not_supported"
+}
