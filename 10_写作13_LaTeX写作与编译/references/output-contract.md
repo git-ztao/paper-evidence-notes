@@ -11,6 +11,10 @@
 | `label_map.json` | 人 | 每个 `\label` 推演出的实际编号 |
 | `reproduce.md` | 人 | 复现清单（照着做就能重跑） |
 | `reproduce.json` | 下游程序 | 同上的机读版 |
+| `repair_plan.json` | 下游程序 / 审计 | 每条修复的规则、位置、改动前后、置信度、是否应用、依据 |
+| `repair.md` | 人 | 同一批修复的可读版：改了什么、为什么、复检结果 |
+| `repaired/` | 人 / 评测器 | 修复后的完整工程；输入目录从不被改动 |
+| `changes.diff` | 人 | `repaired/` 相对输入的 unified diff（有改稿对比时两段并列） |
 | `run-record.json` | 严格契约场景 | `result.json` 禁止额外字段时保留完整审计 |
 
 ---
@@ -20,7 +24,7 @@
 ```jsonc
 {
   "case_id": "latex-case",          // 来自 case.json 的 case_id/id，缺省为 latex-case
-  "skill": {"name": "latex-build-checker", "version": "2.0.0"},
+  "skill": {"name": "latex-build-checker", "version": "3.0.0"},
   "question": null,                  // case.json 里的 question/task 原样透传
   "status": "success|partial|error",
   "status_reason": ["..."],          // 人类可读，至少一条
@@ -63,6 +67,17 @@
     "documentclass": "article"
   },
   "diff": null,                      // 没有改稿时为 null
+  "environment": {                   // 本机实际提供了什么，只陈述不猜测
+    "python": "3.13.14", "platform": "linux",
+    "engines_on_path": {"pdflatex": "/usr/bin/pdflatex"},
+    "engine_versions": {"pdflatex": "pdfTeX 3.141592653-2.6-1.40.25"},
+    "tools": {"pdfinfo": true, "pdftoppm": true, "chktex": false},
+    "out_writable": true
+  },
+  "repair": { /* 见下；--no-repair 时为 null */ },
+  "verification": {"level": 3,
+                   "label": "repaired-and-rechecked",
+                   "proved": "已交付修复后的工程，且复检 0 error"},
   "findings": [ /* 见下 */ ],
   "artifacts": ["result.json", "..."],
   "project": {"main": "project-001/paper.tex", "root": "project-001", "inputs": [], "skipped": []},
@@ -103,18 +118,90 @@
 3. `root_cause` 与 `message` 不同——前者是**为什么**，不是把后者换个说法；
 4. `fix` 必须可执行，不能是"请检查"。
 
-### status 的判定
+### repair 单条
 
-| 条件 | status |
+`--no-repair` 时整个字段为 `null`：
+
+```jsonc
+{
+  "project": "repaired",            // 修复后的工程目录（输入目录永不被改）
+  "planned": 7,                     // 规划出的修复条数
+  "applied": 5,                     // 真正落地的条数
+  "skipped": 2,                     // 未落地：manual 级、review 级未授权、或定位失效
+  "files_changed": 1,
+  "rules_applied": ["MISSING_PACKAGE", "TITLE_NOT_PRINTED", "..."],
+  "confidence": {"safe": 5, "review": 1, "manual": 1},
+  "verification": {
+    "mode": "static|live",          // 复检用的模式
+    "clean": true,                  // 复检 errors == 0
+    "errors": 0, "warns": 0, "notes": 1,
+    "engine": null,                 // 有引擎复检时记录
+    "pdf": null,
+    "remaining": []                 // 复检后仍存在的 error 规则码
+  },
+  "plan": "repair_plan.json",
+  "report": "repair.md",
+  "error": null
+}
+```
+
+`repair_plan.json` 逐条记录，审计时按 `id` 就能对上 `changes.diff` 的 hunk：
+
+```jsonc
+{
+  "id": "R003", "code": "UNDERSCORE_IN_TEXT", "confidence": "safe|review|manual",
+  "file": "paper.tex", "line": 11, "col": 12, "kind": "replace_char|replace_text|insert_line|insert_block|move_line|none",
+  "before": "_", "after": "\\_",
+  "applied": true, "skip_reason": null,
+  "rationale": "为什么这条改动是对的", "evidence": "finding 里带出的原文证据"
+}
+```
+
+约定：
+
+1. `planned == applied + skipped`，任何一条都有归属，不会静默丢弃；
+2. `confidence == "manual"` 的条目 `applied` 恒为 `false`，且必须带 `skip_reason`；
+3. `verification` 只在 `applied > 0` 且未加 `--no-verify-repair` 时出现；
+4. `change_log` 里每条 `repair_applied` 与 `repair_plan.json` 的一条 `applied: true` 一一对应。
+
+### change_log 的 action
+
+`change_log` 是"我到底做了什么"的唯一账本，只记真实发生的事：
+
+| action | 含义 |
 |-|-|
-| 没有 `.tex`，或没有任何文件含 `\documentclass` | `error` |
-| 存在 `severity == "error"` 的 finding | `partial` |
-| 无引擎（`build.mode == "static"`） | `partial` |
-| 真编译未收敛、PDF 没生成、独立 PDF 工具缺失或拒绝读取、契约字段未落实 | `partial` |
-| 真编译收敛且无未完成项 | `success` |
+| `staged_project` | 把可编辑源码按原相对路径复制进 `project-NNN/`，字节与哈希不变 |
+| `repair_applied` | 在 `repaired/` 上应用了一条确定性修复，带 `rule`/`line`/`before`/`after`/`reason` |
+| `repair_skipped` | 有一批问题被刻意不改写，附规则码清单与原因 |
+| `added` / `modified` / `deleted` | 仅由 `--baseline` 逐文件哈希比对得出，复制不算修改 |
+| `comparison` | 生成了 `changes.diff`，附 original/revised |
+| `aborted` | 输入不可用时明确声明"没有声称完成任何修改" |
 
-注意：**无引擎一定是 `partial`**。这是有意的——静态检查做得再好，也没验证过产物。
-`status_reason` 会写明是哪一种 `partial`。最终写盘前会再次按 `output_contract` 绑定字段；严格 `additionalProperties: false` 时只把允许字段写入 `result.json`，完整审计转存 `run-record.json`。契约降级同步更新状态与原因，终端摘要采用投影后的最终状态。
+`staged_project` 永远不代表"改过稿"；把复制当修改是审计里最常见的谎。
+
+### status 的判定：验证阶梯
+
+`status` 由 `verification.level` 决定。level 说明"到底证明了什么"，不是"做了多少事"：
+
+| level | label | 条件 | status |
+|-|-|-|-|
+| 4 | `compiled` | 引擎真实编译收敛，PDF 通过结构有效性检查，暂存源码未被改动 | `success` |
+| 3 | `repaired-and-rechecked` | 交付 `repaired/`，且同一套检查在它上面复检 `errors == 0` | `success` |
+| 2 | `static-clean` | 检查无阻断问题，但没有任何产物（无引擎） | `partial`，显式授权后为 `success` |
+| 1 | `problems-remain` | 仍有 `severity == "error"` 的 finding | `partial` |
+| — | — | 没有 `.tex`，或没有文件含 `\documentclass` | `error` |
+
+三条约束：
+
+1. **level 3 只认复检**。`--no-verify-repair` 只应用于调试；没有 `verification` 的修复不算修复。
+2. **level 2 默认 `partial`**。静态检查做得再好也没验证过产物，这个事实不该被默认抹掉；
+   要让"检查干净但未编译"算完成，必须显式加 `--allow-static-success` 或写
+   `case.json: {"allow_static_success": true}`。这是配置项，不是默认值。
+3. **契约字段未落实、`staged` 有跳过文件时仍降级**。降级同步更新 `status_reason`。
+
+`status_reason` 逐条说明依据，例如 level 3 会写"交付修复工程 `repaired/`：应用 5 处确定性
+修复，复检 0 error / 0 warn"以及"输入原有 4 处 error，均已在交付工程中消除"。
+最终写盘前会再次按 `output_contract` 绑定字段；严格 `additionalProperties: false` 时只把允许字段写入 `result.json`，完整审计转存 `run-record.json`。最终写盘前会再次按 `output_contract` 绑定字段；严格 `additionalProperties: false` 时只把允许字段写入 `result.json`，完整审计转存 `run-record.json`。契约降级同步更新状态与原因，终端摘要采用投影后的最终状态。
 
 ---
 

@@ -258,7 +258,7 @@ class SkillTests(unittest.TestCase):
         harness_entry.run(str(source), str(out), static_only=True)
         result = json.loads((out / "result.json").read_text(encoding="utf-8"))
         self.assertEqual(result["project"]["root"], "project-002")
-        self.assertTrue((out / "project-001" / "main.tex").is_file())
+        self.assertTrue((out / "repaired" / "main.tex").is_file())
         self.assertTrue((out / "project-002" / "main.tex").is_file())
 
     def test_case_contract_status_and_custom_value(self):
@@ -449,7 +449,7 @@ class SkillTests(unittest.TestCase):
         out = original / "audit-out"
         code = harness_entry.run(str(work), str(out), static_only=True, baseline_dir=str(original))
         self.assertEqual(code, 2)
-        self.assertFalse((out / "project-001").exists())
+        self.assertFalse((out / "repaired").exists())
         result = json.loads((out / "result.json").read_text(encoding="utf-8"))
         self.assertEqual(result["status"], "error")
 
@@ -625,8 +625,118 @@ class SkillTests(unittest.TestCase):
         self.assertIn("repaired manuscript", (out / "changes.diff").read_text(encoding="utf-8"))
         self.assertEqual(result["status"], "partial")
 
+    def test_repair_delivers_clean_copy_without_touching_input(self):
+        src = ROOT / "examples" / "fixable"
+        before = {p.name: project.digest(p) for p in src.rglob("*") if p.is_file()}
+        out = self.base / "repair-out"
+        code = harness_entry.run(str(src), str(out), static_only=True)
+        self.assertEqual(code, 0)
+        result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["verification"]["level"], 3)
+        self.assertGreater(result["checks"]["errors"], 0, "fixture must start dirty")
+        self.assertGreater(result["repair"]["applied"], 0)
+        self.assertEqual(result["repair"]["applied"] + result["repair"]["skipped"],
+                         result["repair"]["planned"])
+        verification = result["repair"]["verification"]
+        self.assertTrue(verification["clean"])
+        self.assertEqual(verification["errors"], 0)
+        repaired = (out / "repaired" / "paper_fixable.tex").read_text(encoding="utf-8")
+        self.assertIn("\\maketitle", repaired)
+        self.assertIn("\\usepackage{booktabs}", repaired)
+        self.assertIn("COCO\\_val", repaired)
+        self.assertNotIn("COCO_val", repaired)
+        self.assertLess(repaired.index("\\usepackage{geometry}"),
+                        repaired.index("\\usepackage{booktabs}"))
+        self.assertEqual(before,
+                         {p.name: project.digest(p) for p in src.rglob("*") if p.is_file()})
+        diff = (out / "changes.diff").read_text(encoding="utf-8")
+        self.assertIn("+\\maketitle", diff)
+        for artifact in result["artifacts"]:
+            self.assertTrue((out / artifact).is_file(), artifact)
+        plan = json.loads((out / "repair_plan.json").read_text(encoding="utf-8"))
+        applied = [row for row in plan["repairs"] if row["applied"]]
+        self.assertTrue(applied)
+        for row in applied:
+            self.assertEqual(row["confidence"], "safe")
+            self.assertTrue(row["rationale"])
+            self.assertTrue(row["id"].startswith("R"))
+
+    def test_manual_findings_are_reported_but_never_rewritten(self):
+        src = ROOT / "examples" / "bad"
+        out = self.base / "bad-out"
+        harness_entry.run(str(src), str(out), static_only=True)
+        result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["status"], "partial")
+        plan = json.loads((out / "repair_plan.json").read_text(encoding="utf-8"))
+        manual = [row for row in plan["repairs"] if row["confidence"] == "manual"]
+        self.assertTrue(manual, "the dirty fixture has author-intent problems")
+        self.assertFalse(any(row["applied"] for row in manual))
+        self.assertTrue(all(row["skip_reason"] for row in manual))
+        kept = (out / "repaired" / "paper_bad.tex").read_text(encoding="utf-8")
+        self.assertIn("53.1 & 11.4 & extra", kept)
+
+    def test_no_repair_keeps_the_run_diagnostic_only(self):
+        src = ROOT / "examples" / "fixable"
+        out = self.base / "norepair"
+        harness_entry.run(str(src), str(out), static_only=True, repair_enabled=False)
+        result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        self.assertIsNone(result["repair"])
+        self.assertFalse((out / "repaired").exists())
+        self.assertNotIn("changes.diff", result["artifacts"])
+        self.assertEqual(result["verification"]["level"], 1)
+        self.assertEqual(result["status"], "partial")
+
+    def test_review_repair_adds_bibliography_only_when_asked(self):
+        source = self.project("\\documentclass{article}\n\\begin{document}\n"
+                              "We follow \\cite{lin2017} closely.\n\\end{document}\n")
+        (source / "refs.bib").write_text(
+            "@article{lin2017, title={Focal loss}, year={2017}}\n", encoding="utf-8")
+        strict = self.base / "strict-cite"
+        harness_entry.run(str(source), str(strict), static_only=True)
+        first = json.loads((strict / "result.json").read_text(encoding="utf-8"))
+        self.assertIn("CITE_WITHOUT_BIBLIOGRAPHY",
+                      {row["code"] for row in first["findings"]})
+        self.assertNotIn("\\bibliography",
+                         (strict / "repaired" / "main.tex").read_text(encoding="utf-8"))
+        loose = self.base / "loose-cite"
+        harness_entry.run(str(source), str(loose), static_only=True, include_review=True)
+        second = json.loads((loose / "result.json").read_text(encoding="utf-8"))
+        self.assertIn("\\bibliography{refs}",
+                      (loose / "repaired" / "main.tex").read_text(encoding="utf-8"))
+        self.assertEqual(second["repair"]["verification"]["errors"], 0)
+
+    def test_repair_recheck_reuses_the_available_engine(self):
+        src = ROOT / "examples" / "fixable"
+        out = self.base / "live-repair"
+        with mock.patch.object(harness_entry.texbuild, "detect_engines",
+                               return_value=[self.fake_engine()]), \
+             mock.patch.object(harness_entry.texbuild, "render_pdf_preview",
+                               side_effect=lambda *_a: self.preview_success(*_a)):
+            harness_entry.run(str(src), str(out), engine_name="pdflatex")
+        result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["repair"]["verification"]["mode"], "live")
+        self.assertEqual(result["repair"]["verification"]["engine"], "pdflatex")
+        self.assertEqual(result["verification"]["level"], 4)
+        self.assertEqual(result["status"], "success")
+
+    def test_static_success_needs_explicit_optin(self):
+        src = ROOT / "examples" / "ok"
+        default = self.base / "ok-default"
+        harness_entry.run(str(src), str(default), static_only=True)
+        first = json.loads((default / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(first["verification"]["level"], 2)
+        self.assertEqual(first["status"], "partial")
+        self.assertTrue(any("未产出 PDF" in reason for reason in first["status_reason"]))
+        optin = self.base / "ok-optin"
+        harness_entry.run(str(src), str(optin), static_only=True,
+                          allow_static_success=True)
+        second = json.loads((optin / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(second["verification"]["level"], 2)
+        self.assertEqual(second["status"], "success")
+
     def test_examples_generate_all_declared_artifacts(self):
-        expected = {"ok": 0, "bad": 8, "revision": 0, "split": 3}
+        expected = {"ok": 0, "bad": 8, "revision": 0, "split": 3, "fixable": 4}
         for name, errors in expected.items():
             out = self.base / ("example-" + name)
             code = harness_entry.run(str(ROOT / "examples" / name), str(out), static_only=True)

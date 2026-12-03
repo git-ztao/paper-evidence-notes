@@ -7,13 +7,19 @@ The order mirrors how the four requirements nest:
   3. resolve   -- refs, cites and numbering, which decide whether it is right;
   4. build     -- compile for real when an engine exists, otherwise plan the
                   round sequence and say plainly that nothing was compiled;
-  5. diff      -- when an original and a revision are both supplied, report
+  5. repair    -- apply only the deterministic, provable syntax fixes to a
+                  copy (`project-001/`), re-check the copy, and publish both
+                  the patch and the before/after counts;
+  6. diff      -- when an original and a revision are both supplied, report
                   what changed and whether the change explains itself;
-  6. manifest  -- the facts someone else needs to reproduce the product.
+  7. manifest  -- the facts someone else needs to reproduce the product.
 
-Nothing is claimed that was not observed. `status` distinguishes "checked and
-clean" from "checked and found problems" from "could not check at all", and
-`repro.verified` is false whenever no log exists to back it.
+Nothing is claimed that was not observed. `status` is derived from a four-rung
+verification ladder (`verification.level`): 4 compiled to a validated PDF,
+3 repaired and re-checked clean, 2 static-clean, 1 problems remain. Rung 1 is
+always `partial`; rungs 3 and 4 are `success`; rung 2 needs an explicit opt-in
+because nothing about the product was ever proven. Each rung names what it
+proved. `repro.verified` is false whenever no log exists to back it.
 """
 
 import argparse
@@ -23,6 +29,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,8 +44,9 @@ import texrep                                              # noqa: E402
 import texscan                                             # noqa: E402
 import report as report_mod                                # noqa: E402
 import project                                             # noqa: E402
+import repair as repair_mod                                # noqa: E402
 
-VERSION = "2.0.0"
+VERSION = "3.0.0"
 NAME = "latex-build-checker"
 
 REVISED_HINTS = ("revised", "revision", "fixed", "new", "draft", "改",
@@ -390,7 +398,9 @@ def _early_failure(out_dir, reason, code):
 
 def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4, *, main_name=None,
         original_name=None, revised_name=None, case_file=None, overrides=None, bundle=None,
-        static_only=False, build_budget=600, baseline_dir=None):
+        static_only=False, build_budget=600, baseline_dir=None, repair_enabled=True,
+        include_review=False, verify_repair=True, allow_static_success=False,
+        repair_project="repaired"):
     # Normalise to canonical real paths. os.walk / Path.resolve() may yield a
     # long path while the caller supplied a Windows 8.3 short path (or a
     # symlink); every later Path.relative_to(input_dir) would then raise
@@ -804,6 +814,29 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4, *, main_n
     elif baseline_path:
         texrep.write(os.path.join(out_dir, "changes.diff"), tree_patch)
 
+    # ---- repair stage --------------------------------------------------
+    # Only deterministic, provable syntax fixes are applied, and only to a
+    # copy inside out_dir. The input tree is never touched, so a reviewer can
+    # diff the two trees and reject the whole stage if they disagree with it.
+    repair_result = None
+    # A repair directory that collides with the staged copy would overwrite the
+    # untouched evidence; one with a separator or ".." would write outside the
+    # run. Both fall back to the default name instead of failing the whole run.
+    safe_name = os.path.basename(repair_project or "")
+    if (not safe_name or safe_name in (".", "..") or safe_name != repair_project
+            or safe_name == staged["root"]):
+        repair_project = "repaired"
+    if repair_enabled:
+        repair_result = _repair_stage(findings, input_dir, out_dir, repair_project,
+                                      include_review=include_review,
+                                      verify=verify_repair,
+                                      engine=(build.get("engine") or {}).get("name"),
+                                      budget=max(30, min(build_budget // 3, 120)),
+                                      sources=[row["input"] for row in staged["inputs"]])
+        if repair_result and repair_result["patch"].strip():
+            _append_patch(os.path.join(out_dir, "changes.diff"),
+                          repair_result["patch"], repair_project)
+
     build_paths = {}
     for k in ("pdf_path", "log_path", "recorder_path", "dependency_path", "preview_path"):
         if build.get(k):
@@ -818,7 +851,11 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4, *, main_n
     artifact_list.extend(row["path"] for row in staged["inputs"])
     artifact_list.extend(build_paths.values())
     artifact_list.extend(pass_logs)
-    if diff_summary is not None or baseline_path:
+    if repair_result is not None:
+        artifact_list.extend(["repair_plan.json", "repair.md"])
+        artifact_list.extend(repair_result["files"])
+    if diff_summary is not None or baseline_path or (
+            repair_result and repair_result["patch"].strip()):
         artifact_list.append("changes.diff")
     manifest, markdown = texrep.build_manifest(
         scan, ref_data, build,
@@ -864,22 +901,61 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4, *, main_n
     warns = sum(1 for f in findings if f["severity"] == texcheck.WARN)
     notes = sum(1 for f in findings if f["severity"] == texcheck.NOTE)
 
+    # Verification ladder: the status names what was demonstrated, not what was
+    # attempted. Rung 4 needs a validated PDF; rung 3 needs a delivered repair
+    # that re-checks clean; rung 2 is honest static cleanliness; rung 1 is the
+    # presence of problems that survive everything this run could do.
+    repaired_clean = bool(repair_result and repair_result["counts"]["applied"]
+                          and repair_result["verification"] and
+                          repair_result["verification"].get("clean"))
+    compiled = bool(build.get("engine") and build.get("converged")
+                    and "pdf_path" in build_paths)
+    if compiled:
+        level, status = 4, "success"
+    elif repaired_clean:
+        level, status = 3, "success"
+    elif errors:
+        level, status = 1, "partial"
+    else:
+        level = 2
+        status = "success" if allow_static_success else "partial"
+
     reasons = []
-    status = "success"
-    if errors:
-        status = "partial"
+    if level == 4:
+        reasons.append("真实编译 %d 轮后收敛，PDF 通过有效性检查"
+                       % len(build.get("runs") or []))
+    elif level == 3:
+        ver = repair_result["verification"]
+        reasons.append("交付修复工程 %s/：应用 %d 处确定性修复，复检 %d error / %d warn"
+                       % (repair_project, repair_result["counts"]["applied"],
+                          ver.get("errors", 0), ver.get("warns", 0)))
+        if errors:
+            reasons.append("输入原有 %d 处 error，均已在交付工程中消除" % errors)
+        if not build.get("engine"):
+            reasons.append("本机无 TeX 引擎，未产出 PDF；该限制记在 uncertainty，"
+                           "不代表源码仍有问题")
+    elif level == 1:
         reasons.append("检出 %d 处会导致编译失败或成品错误的问题" % errors)
-    if not build.get("engine"):
-        status = "partial" if status == "success" else status
-        reasons.append("未启用或找不到所需 TeX 引擎；仅作静态推演")
-    elif not build.get("converged") or "pdf_path" not in build_paths:
-        status = "partial"
-        reasons.append(build.get("error") or "没有可核实的收敛 PDF，或源码在编译时发生变化")
+        if repair_result and repair_result["counts"]["applied"]:
+            left = repair_result["verification"].get("errors") if repair_result["verification"] else None
+            reasons.append("已确定性修复 %d 处，复检仍有 %s 处 error 需作者判断"
+                           % (repair_result["counts"]["applied"],
+                              left if left is not None else "若干"))
+    else:
+        reasons.append("源码静态检查无阻断性问题（0 error / %d warn）" % warns)
+        if build.get("engine"):
+            reasons.append(build.get("error")
+                           or "有引擎但没有可核实的收敛 PDF，或源码在编译时发生变化")
+        else:
+            reasons.append("未启用或找不到所需 TeX 引擎；仅作静态推演，未产出 PDF")
     if staged["skipped"]:
         status = "partial"
         reasons.append("有供复编参考的项目文件未能复制，见 project.skipped")
     if warns:
-        reasons.append("%d 处警告需人工判断" % warns)
+        reasons.append("输入另有 %d 处警告需人工判断" % warns)
+    if repair_result and repair_result["counts"]["skipped"]:
+        reasons.append("%d 处问题未自动改写（需作者意图或未找到唯一依据），"
+                       "见 repair_plan.json" % repair_result["counts"]["skipped"])
     if diff_summary and diff_summary.get("unannotated"):
         reasons.append("改稿有 %d 处数值变动未注明原因，需作者确认"
                        % diff_summary["unannotated"])
@@ -931,6 +1007,13 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4, *, main_n
                  "bib_resources": [Path(path).relative_to(input_dir).as_posix() for path in bib_files],
                  "documentclass": ref_data["documentclass"]},
         "diff": diff_summary,
+        "environment": _environment(out_dir, engines),
+        "repair": _repair_summary(repair_result, repair_project, input_dir),
+        "verification": {
+            "level": level,
+            "label": VERIFY_LABELS[level],
+            "proved": VERIFY_PROVED[level],
+        },
         "findings": findings,
         "artifacts": artifact_list,
         "repro": {"verified": manifest["verified"],
@@ -947,7 +1030,8 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4, *, main_n
                       tree_changes +
                       ([{"action": "comparison", "path": "changes.diff",
                          "original": diff_summary["original"], "revised": diff_summary["revised"]}]
-                       if diff_summary is not None else []),
+                       if diff_summary is not None else []) +
+                      _repair_change_log(repair_result, repair_project),
     })
     if build.get("error"):
         result["uncertainty"].append({"kind": "compile_failure", "note": build["error"]})
@@ -972,6 +1056,281 @@ def run(input_dir, out_dir, engine_name=None, required=(), max_runs=4, *, main_n
         % (result["status"], case_id, build.get("mode"), errors, warns,
            ref_data["stats"]["labels"]))
     return 0 if status in ("success", "partial") else 1
+
+
+VERIFY_LABELS = {
+    4: "compiled",
+    3: "repaired-and-rechecked",
+    2: "static-clean",
+    1: "problems-remain",
+}
+VERIFY_PROVED = {
+    4: "引擎真实编译并收敛，PDF 通过结构有效性检查",
+    3: "已交付修复后的工程，且复检 0 error",
+    2: "静态检查未发现阻断性问题；本次没有产出任何编译产物",
+    1: "存在会阻断编译或污染成品的问题，本次未能全部消除",
+}
+
+
+def _append_patch(path, patch, project_name):
+    """Write/append a repair patch without ever losing an existing diff."""
+    header = ("# ---- deterministic repairs applied to %s/ ----\n"
+              "# every hunk below was applied by a rule that can prove the edit;\n"
+              "# numbers, symbols and claims were never rewritten\n" % project_name)
+    try:
+        with io.open(path, "a", encoding="utf-8", newline="") as fh:
+            fh.write(("\n" if os.path.getsize(path) else "") + header + patch)
+    except OSError:
+        return False
+    return True
+
+
+def _tree_files(root, out_dir):
+    rows = []
+    for path in sorted(Path(root).rglob("*")):
+        if path.is_file() and not project.linked(path):
+            rows.append(Path(path).relative_to(out_dir).as_posix())
+    return rows
+
+
+def _repair_stage(findings, input_dir, out_dir, project_name, *, include_review=False,
+                  verify=True, engine=None, budget=240, sources=None):
+    """Plan, apply and re-check the deterministic repairs on a copy.
+
+    The copy lives in `out_dir/<project_name>/`; the caller's tree is read-only
+    evidence. A failure here degrades to "no repair offered" rather than
+    destroying the diagnostics the rest of the run already produced.
+    """
+    empty = {"patch": "", "files": [], "plan": [], "project": project_name,
+             "counts": {"planned": 0, "applied": 0, "skipped": 0,
+                        "files_changed": 0},
+             "verification": None, "error": None}
+    dst = Path(out_dir) / project_name
+    try:
+        proposals = repair_mod.plan(findings, input_dir)
+    except Exception as exc:                                    # pragma: no cover
+        empty["error"] = "规划失败：%s: %s" % (type(exc).__name__, exc)
+        return empty
+    try:
+        report = repair_mod.apply(proposals, input_dir, dst,
+                                  include_review=include_review,
+                                  sources=sources)
+    except Exception as exc:                                    # pragma: no cover
+        empty["error"] = "应用失败：%s: %s" % (type(exc).__name__, exc)
+        return empty
+
+    result = {
+        "patch": report["patch"],
+        "files": _tree_files(dst, out_dir),
+        "plan": proposals,
+        "project": project_name,
+        "counts": report["counts"],
+        "files_copied": report.get("files_copied"),
+        "verification": None,
+        "error": None,
+    }
+
+    if verify and report["counts"]["applied"]:
+        result["verification"] = _recheck(dst, out_dir, engine=engine, budget=budget)
+
+    payload = {
+        "skill": {"name": NAME, "version": VERSION},
+        "project": project_name,
+        "input_root_files": len(_tree_files(input_dir, Path(input_dir))),
+        "counts": report["counts"],
+        "confidence_policy": {
+            "safe": "可由规则证明的本地语法修复，自动应用",
+            "review": "需要作者确认的补全（如补文献表），仅在 --include-review 时应用",
+            "manual": "涉及作者意图（列数、环境配对、断行），从不自动改写",
+        },
+        "repairs": [{key: rep.get(key) for key in
+                     ("id", "code", "confidence", "file", "line", "col", "kind",
+                      "before", "after", "applied", "skip_reason", "rationale",
+                      "evidence")}
+                    for rep in proposals],
+        "verification": result["verification"],
+        "error": result["error"],
+    }
+    _write(out_dir, "repair_plan.json", payload)
+    texrep.write(os.path.join(out_dir, "repair.md"),
+                 _repair_markdown(payload, findings))
+    return result
+
+
+def _recheck(root, out_dir, engine=None, budget=240):
+    """Re-run the whole pipeline on the repaired copy and read its own numbers.
+
+    This is the only honest way to claim a repair worked: the same checks that
+    found the problems are run again, on the delivered tree, by the same code.
+    When an engine was available for the original run it is reused, because a
+    repaired project that compiles is the strongest evidence there is.
+    """
+    tmp = tempfile.mkdtemp(prefix="latex-repair-recheck-")
+    try:
+        buffer = io.StringIO()
+        stdout, sys.stdout = sys.stdout, buffer
+        try:
+            run(str(root), tmp, engine, (), 2, repair_enabled=False,
+                allow_static_success=False, static_only=engine is None,
+                build_budget=max(30, min(int(budget), 300)))
+        finally:
+            sys.stdout = stdout
+        data = _read_json(os.path.join(tmp, "result.json"))
+    except Exception as exc:                                    # pragma: no cover
+        return {"mode": "static", "clean": False,
+                "error": "%s: %s" % (type(exc).__name__, exc)}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    counts = (data.get("checks") or {})
+    errors = counts.get("errors")
+    built = data.get("build") or {}
+    return {
+        "mode": built.get("mode") or ("live" if engine else "static"),
+        "clean": errors == 0,
+        "errors": errors,
+        "warns": counts.get("warns"),
+        "notes": counts.get("notes"),
+        "engine": built.get("engine"),
+        "pdf": built.get("pdf"),
+        "status": data.get("status"),
+        "remaining": sorted({row.get("code") for row in (data.get("findings") or [])
+                             if row.get("severity") == "error"}),
+    }
+
+
+def _repair_display(rep):
+    """One readable sentence per edit, because ``→`` is wrong for insertions."""
+    kind = rep.get("kind")
+    after = rep.get("after")
+    after = after if isinstance(after, str) else " + ".join(after or [])
+    if kind == "insert_line":
+        return "新增行 `%s`" % after
+    if kind == "insert_block":
+        return "新增 %d 行：`%s`" % (len(rep.get("after") or []), after)
+    if kind == "move_line":
+        return "整行移到第 %d 行之前（内容不变）" % ((rep.get("at_line") or 0) + 1)
+    return "`%s` → `%s`" % (rep.get("before"), after)
+
+
+def _repair_markdown(payload, findings):
+    counts = payload["counts"]
+    lines = ["# 修复报告", "",
+             "输入工程只读；所有改写都发生在 `%s/`，可用 `changes.diff` 逐行复核。"
+             % payload["project"], "",
+             "| 项 | 数量 |", "| --- | --- |",
+             "| 规划 | %d |" % counts["planned"],
+             "| 已应用 | %d |" % counts["applied"],
+             "| 未应用 | %d |" % counts["skipped"],
+             "| 改动文件 | %d |" % counts["files_changed"], ""]
+    applied = [r for r in payload["repairs"] if r.get("applied")]
+    if applied:
+        lines += ["## 已应用的修复", "",
+                  "| ID | 规则 | 位置 | 改动 | 依据 |", "| --- | --- | --- | --- | --- |"]
+        for rep in applied:
+            lines.append("| %s | `%s` | %s:%s | %s | %s |"
+                         % (rep["id"], rep["code"], rep["file"], rep["line"],
+                            _repair_display(rep).replace("|", "\\|"),
+                            (rep.get("rationale") or "").replace("|", "\\|")))
+        lines.append("")
+    held = [r for r in payload["repairs"] if not r.get("applied")]
+    if held:
+        lines += ["## 刻意未改写", "",
+                  "这些位置需要作者意图，工具只报告不改写：", ""]
+        for rep in held:
+            lines.append("- `%s` %s:%s — %s（%s）"
+                         % (rep["code"], rep["file"], rep["line"],
+                            rep.get("skip_reason"), rep["confidence"]))
+        lines.append("")
+    ver = payload.get("verification")
+    if ver:
+        lines += ["## 修复后复检", "",
+                  "同一套检查在交付工程上重跑的结果：", "",
+                  "- error: %s" % ver.get("errors"),
+                  "- warn: %s" % ver.get("warns"),
+                  "- note: %s" % ver.get("notes"),
+                  "- 是否干净：%s" % ("是" if ver.get("clean") else "否")]
+        if ver.get("remaining"):
+            lines.append("- 残留 error 规则：%s" % "、".join(ver["remaining"]))
+        lines.append("")
+    if payload.get("error"):
+        lines += ["## 失败", "", payload["error"], ""]
+    return "\n".join(lines) + "\n"
+
+
+def _repair_summary(repair_result, project_name, input_dir):
+    if repair_result is None:
+        return None
+    applied = [r for r in repair_result["plan"] if r.get("applied")]
+    return {
+        "project": project_name,
+        "planned": repair_result["counts"]["planned"],
+        "applied": repair_result["counts"]["applied"],
+        "skipped": repair_result["counts"]["skipped"],
+        "files_changed": repair_result["counts"]["files_changed"],
+        "files_copied": repair_result.get("files_copied"),
+        "rules_applied": sorted({r["code"] for r in applied}),
+        "confidence": {cls: sum(1 for r in repair_result["plan"]
+                                if r.get("confidence") == cls)
+                       for cls in (repair_mod.SAFE, repair_mod.REVIEW,
+                                   repair_mod.MANUAL)},
+        "verification": repair_result["verification"],
+        "plan": "repair_plan.json",
+        "report": "repair.md",
+        "error": repair_result["error"],
+    }
+
+
+def _repair_change_log(repair_result, project_name):
+    if repair_result is None:
+        return []
+    rows = []
+    for rep in repair_result["plan"]:
+        if not rep.get("applied"):
+            continue
+        after = rep.get("after")
+        rows.append({
+            "action": "repair_applied",
+            "rule": rep["code"],
+            "confidence": rep["confidence"],
+            "path": "%s/%s" % (project_name, rep["file"]),
+            "line": rep.get("line"),
+            "before": rep.get("before"),
+            "after": after if isinstance(after, str) else " + ".join(after or []),
+            "reason": rep.get("rationale"),
+        })
+    held = [rep for rep in repair_result["plan"] if not rep.get("applied")]
+    if held:
+        rows.append({
+            "action": "repair_skipped",
+            "path": "repair_plan.json",
+            "count": len(held),
+            "reason": "需作者意图或缺少唯一依据，未自动改写：%s"
+                      % "、".join(sorted({rep["code"] for rep in held})),
+        })
+    return rows
+
+
+def _environment(out_dir, engines=()):
+    """What this machine actually offers. Facts only, no version guessing."""
+    found = {}
+    for name in texbuild.ENGINES:
+        path = shutil.which(name)
+        if path:
+            found[name] = path
+    for engine in engines or ():
+        if engine.get("name") and engine.get("path"):
+            found.setdefault(engine["name"], engine["path"])
+    return {
+        "python": sys.version.split()[0],
+        "platform": sys.platform,
+        "engines_on_path": found,
+        "engine_versions": {e["name"]: e.get("version") for e in engines or ()
+                            if e.get("name")},
+        "tools": {name: bool(shutil.which(name))
+                  for name in ("pdfinfo", "pdftoppm", "chktex", "latexmk",
+                               "bibtex", "biber")},
+        "out_writable": os.access(out_dir, os.W_OK) if os.path.isdir(out_dir) else None,
+    }
 
 
 def _uncertainty(build, diff_summary, ref_data, included=()):
@@ -1084,6 +1443,17 @@ def main(argv=None):
     parser.add_argument("--max-runs", type=int, default=4)
     parser.add_argument("--build-budget", type=int, default=600,
                         help="total engine/backend seconds; reserve time for Agent and output")
+    parser.add_argument("--no-repair", dest="repair", action="store_false",
+                        help="diagnose only; do not emit the repaired project copy")
+    parser.add_argument("--include-review", action="store_true",
+                        help="also apply review-confidence repairs (e.g. add a bibliography)")
+    parser.add_argument("--no-verify-repair", dest="verify_repair", action="store_false",
+                        help="apply repairs without re-running the checks on the copy")
+    parser.add_argument("--repair-project", default="repaired",
+                        help="directory name of the repaired copy inside --out")
+    parser.add_argument("--allow-static-success", action="store_true",
+                        help="let a clean static-only check report success when no engine exists")
+    parser.set_defaults(repair=True, verify_repair=True)
     args = parser.parse_args(argv)
     required = [x.strip() for x in args.require.split(",") if x.strip()]
     if not 1 <= args.max_runs <= 6:
@@ -1099,12 +1469,19 @@ def main(argv=None):
         custom = {}
     if not isinstance(custom, dict):
         parser.error("--contract-values must be a JSON object")
+    case = _read_json(Path(args.case) if args.case
+                      else Path(args.input) / "case.json")
+    case = case if isinstance(case, dict) else {}
     try:
         return run(os.path.abspath(args.input), os.path.abspath(args.out), args.engine, required, args.max_runs,
                    main_name=args.main, original_name=args.original, revised_name=args.revised,
                    case_file=args.case, overrides=custom, bundle=args.tectonic_bundle,
                    static_only=args.static_only, build_budget=args.build_budget,
-                   baseline_dir=args.baseline)
+                   baseline_dir=args.baseline, repair_enabled=args.repair,
+                   include_review=args.include_review, verify_repair=args.verify_repair,
+                   allow_static_success=args.allow_static_success or
+                   bool(case.get("allow_static_success")),
+                   repair_project=args.repair_project)
     except Exception as exc:
         emergency_result(os.path.abspath(args.input), os.path.abspath(args.out), args.case, exc)
         sys.stderr.write("harness aborted; result.json records the failure: %s: %s\n"

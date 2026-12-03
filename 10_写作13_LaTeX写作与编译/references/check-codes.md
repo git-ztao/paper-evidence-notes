@@ -6,6 +6,9 @@
 每条 finding 的形状固定：`file` `line` `col` `snippet` `message` `root_cause`
 `fix` `evidence`。`root_cause` 是**为什么**，`fix` 是**改哪里**，两者都不许写"请检查"。
 
+哪些码会被自动修好、哪些只报告，见文末[修复层级总表](#九修复层级总表)与
+[修复手册](repair-playbook.md)。
+
 ---
 
 ## 一、状态类（来自词法扫描）
@@ -144,3 +147,33 @@
 
 数值匹配的键是**上下文 + 出现序号**，且上下文里的命令名与花括号组按等长空格抹掉——
 否则改一个标题就会让同一句后面所有数值的上下文都变，把一次改动报成"删了一段又加了一段"。
+
+---
+
+## 九、修复层级总表
+
+`severity` 说"有多严重"，`confidence` 说"能不能机器改"。两者独立：列数不符是 error
+但属 manual，hyperref 顺序只是 warn 却属 safe。
+
+| 码 | severity | confidence | 自动改法 |
+|-|-|-|-|
+| `UNDERSCORE_IN_TEXT` | error | `safe` | `_` → `\_` |
+| `CARET_IN_TEXT` | error | `safe` | `^` → `\^{}` |
+| `MISPLACED_ALIGN` | error | `safe` | `&` → `\&` |
+| `UNDEFINED_COMMAND` | error | `safe` | 仅当与已知命令差一个字符时替换 |
+| `MISSING_PACKAGE` | error | `safe` | 在最后一个 `\usepackage` 后插入 `\usepackage{pkg}` |
+| `TITLE_NOT_PRINTED` | error | `safe` | `\begin{document}` 后插入 `\maketitle` |
+| `HYPERREF_ORDER` | warn | `safe` | 整行移到 `\begin{document}` 前（内容不变） |
+| `REF_KIND_MISMATCH` | warn | `safe` | `\eqref` → `\ref` |
+| `CITE_WITHOUT_BIBLIOGRAPHY` | error | `review` | 按唯一 `.bib` 补 `\bibliographystyle` + `\bibliography` |
+| `LEFT_RIGHT_UNBALANCED` | error | `review` | 补 `\right.`（需确认断点位置，故不默认） |
+| `TABULAR_COL_MISMATCH` | error | `manual` | 不改：删单元格还是加列格式只能由作者定 |
+| `UNCLOSED_ENV` / `ENV_MISMATCH` | error | `manual` | 不改：补在哪个位置会改变文档结构 |
+| `UNBALANCED_BRACE` / `EXTRA_BRACE` | error | `manual` | 不改：`}` 可能该补在几十行之前 |
+| 其余全部 | — | `none` | 只报告 |
+
+三条边界：
+
+1. 表里没有的码一律 `none`——**默认不改**是设计选择，不是遗漏；
+2. `safe` 的每一条都必须能在 `changes.diff` 里看到前后文本，且 `rationale` 说清为什么唯一；
+3. 同一文件多条修复按"先替换后插入、都从后往前走"应用，锚点按内容匹配而非行号。

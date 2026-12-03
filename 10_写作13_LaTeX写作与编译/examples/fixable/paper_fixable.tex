@@ -1,0 +1,28 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\usepackage{geometry}
+
+\title{A Draft That Only Needs Deterministic Fixes}
+\author{C. Author}
+
+\begin{document}
+
+We evaluate on COCO_val and report 53.1 AP with 30^ of extra speedup.
+Every remaining sentence is ordinary prose, so no rule below needs to guess
+what the author meant.
+
+\begin{table}[t]
+\centering
+\caption{Detection results.}
+\begin{tabular}{lcc}
+\toprule
+Model & AP & AP50 \\
+Ours & 53.1 & 11.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The gain comes from the extra context window, not from a larger backbone.
+
+\end{document}

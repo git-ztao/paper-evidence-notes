@@ -1,11 +1,12 @@
 # 示例（示例数据，非正式答案）
 
-包内 `examples/` 下四组稿件都是**虚构**的，用来展示输出长什么样、怎么读。
+包内 `examples/` 下五组稿件都是**虚构**的，用来展示输出长什么样、怎么读。
 下面的每段输出都是对该目录实跑的结果，可以逐条复现。
 
 ```
 examples/ok/        paper_ok.tex + refs.bib                  一份干净稿
 examples/bad/       paper_bad.tex                            一份有多处真错的稿
+examples/fixable/   paper_fixable.tex                        错都能被规则证明的稿
 examples/revision/  paper_original.tex, paper_revised.tex    改稿前后
 examples/split/     main.tex + chapter1.tex + chapter2.tex   分文件稿
 ```
@@ -95,7 +96,64 @@ harness: partial case=latex-case mode=static errors=8 warns=3 labels=2
 
 ---
 
-## 二、干净的稿：`examples/ok`
+## 二、可修复的稿：`examples/fixable`
+
+```bash
+python scripts/harness_entry.py --input examples/fixable --out out --static-only
+```
+
+```
+harness: success case=latex-case mode=static errors=4 warns=1 labels=0
+```
+
+输入检出 4 个 error，全部落在"可以证明"的一侧，于是被修好并复检：
+
+```jsonc
+"repair": {
+  "planned": 5, "applied": 5, "skipped": 0, "files_changed": 1,
+  "rules_applied": ["CARET_IN_TEXT", "HYPERREF_ORDER", "MISSING_PACKAGE",
+                    "TITLE_NOT_PRINTED", "UNDERSCORE_IN_TEXT"],
+  "confidence": {"safe": 5, "review": 0, "manual": 0},
+  "verification": {"mode": "static", "clean": true, "errors": 0, "warns": 0,
+                   "notes": 1, "remaining": []}
+}
+```
+
+`status_reason` 三句话把话说全：
+
+```
+交付修复工程 repaired/：应用 5 处确定性修复，复检 0 error / 0 warn
+输入原有 4 处 error，均已在交付工程中消除
+本机无 TeX 引擎，未产出 PDF；该限制记在 uncertainty，不代表源码仍有问题
+```
+
+`changes.diff` 逐行可核：
+
+```diff
+ \usepackage{amsmath}
+-\usepackage{hyperref}
+ \usepackage{geometry}
++\usepackage{booktabs}
++\usepackage{hyperref}
+ \begin{document}
++\maketitle
+-We evaluate on COCO_val and report 53.1 AP with 30^ of extra speedup.
++We evaluate on COCO\_val and report 53.1 AP with 30\^{} of extra speedup.
+```
+
+四个细节值得看：
+
+1. `booktabs` 插在 `geometry` 之后而不是导言区末尾——锚点跟的是最后一个 `\usepackage`；
+2. `hyperref` 是"移动"不是"重写"，内容一个字符没变；
+3. `\maketitle` 落在 `\begin{document}` 之后，而不是被前面的插入挤到之前；
+4. 数值 53.1、11.4、句子本身一个字没动——工具不碰结论。
+
+对照 `examples/bad`：同一批规则在那里只能修掉 8 个 error 中的 4 个，剩下的是
+`TABULAR_COL_MISMATCH`（列数不符）和缺失的 `\label`，都属于"需要作者意图"，只报告不改。
+
+---
+
+## 三、干净的稿：`examples/ok`
 
 ```bash
 python scripts/harness_entry.py --input examples/ok --out out
@@ -113,7 +171,7 @@ harness: partial case=latex-case mode=static errors=0 warns=0 labels=7
 
 ---
 
-## 三、改稿对比：`examples/revision`
+## 四、改稿对比：`examples/revision`
 
 ```bash
 python scripts/harness_entry.py --input examples/revision --out out
@@ -153,7 +211,7 @@ harness: partial case=latex-case mode=static errors=0 warns=2 labels=2
 
 ---
 
-## 四、分文件稿：`examples/split`
+## 五、分文件稿：`examples/split`
 
 ```bash
 python scripts/harness_entry.py --input examples/split --out out
@@ -173,7 +231,7 @@ harness: partial case=latex-case mode=static errors=3 warns=0 labels=4
 
 ---
 
-## 五、没有意义的输入
+## 六、没有意义的输入
 
 ```bash
 $ python scripts/harness_entry.py --input ./empty --out ./out
