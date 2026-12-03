@@ -329,6 +329,8 @@ class CommandAndPackageTests(unittest.TestCase):
                 "references_reconciled.json": json.loads((out / "references_reconciled.json").read_text(encoding="utf-8")),
                 "citation_audit.json": json.loads((out / "citation_audit.json").read_text(encoding="utf-8")),
                 "duplicate_candidates.json": json.loads((out / "duplicate_candidates.json").read_text(encoding="utf-8")),
+                "evidence_registry.json": json.loads((ROOT / "examples" / "evidence_registry.json").read_text(encoding="utf-8")),
+                "change_diff.md": "# Change diff\n\nSynthetic example integration change.\n",
             }
             draft = {
                 "case_id": case["case_id"], "status": "success", "output_contract": case["output_contract"], "main_result": "Synthetic integration complete",
@@ -363,7 +365,7 @@ class CommandAndPackageTests(unittest.TestCase):
             "sources": [{"source_id": "sample.md", "paragraph_id": "page0001-p0001", "location": "1"}], "uncertainty": [],
             "change_records": [{"action": "synthetic test", "result": "success"}],
             "items": [{"claim": "c", "source_id": "sample.md", "paragraph_id": "page0001-p0001", "location": "1", "quote": "Synthetic evidence sentence.", "status": "reported"}],
-            "artifacts": {"manuscript_revised.md": revised_text, "references_reconciled.json": {"records": [final_record]}, "citation_audit.json": audit, "duplicate_candidates.json": []},
+            "artifacts": {"manuscript_revised.md": revised_text, "references_reconciled.json": {"records": [final_record]}, "citation_audit.json": audit, "duplicate_candidates.json": [], "evidence_registry.json": {"sources": [{"source_id": "s", "retrieved_at": "2024-01-01T00:00:00Z", "independent": True, "raw": "q", "metadata": dict(final_record)}]}, "change_diff.md": "# Change diff\n\nSynthetic test change.\n"},
         }
         return work, out, draft
 

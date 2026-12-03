@@ -5,7 +5,10 @@
     "examples/manuscript.md",
     "examples/library.json",
     "examples/metadata_snapshot.json",
-    "examples/reviews.json"
+    "examples/reviews.json",
+    "examples/evidence_registry.json",
+    "examples/decisions.json",
+    "examples/case.json"
   ],
   "expected_summary": {
     "records_before": 3,
@@ -18,6 +21,10 @@
     "manuscript_revised.md",
     "references_reconciled.json",
     "citation_audit.json",
-    "duplicate_candidates.json"
+    "duplicate_candidates.json",
+    "evidence_registry.json",
+    "change_diff.md",
+    "result.json",
+    "validation_report.json"
   ]
 }

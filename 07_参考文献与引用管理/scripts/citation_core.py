@@ -633,8 +633,10 @@ def duplicate_candidates(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return candidates
 
 
-def merge_exact_records(records: list[dict[str, Any]], candidates: list[dict[str, Any]], merge_exact: bool = True) -> tuple[list[dict[str, Any]], dict[str, str], list[dict[str, Any]]]:
+def merge_exact_records(records: list[dict[str, Any]], candidates: list[dict[str, Any]], merge_exact: bool = True, approved_pairs: set[frozenset[str]] | None = None, rejected_pairs: set[frozenset[str]] | None = None) -> tuple[list[dict[str, Any]], dict[str, str], list[dict[str, Any]]]:
     ensure_unique_record_ids(records)
+    approved_pairs = approved_pairs or set()
+    rejected_pairs = rejected_pairs or set()
     parent = {record["id"]: record["id"] for record in records}
     by_id = {record["id"]: record for record in records}
     change_log: list[dict[str, Any]] = []
@@ -647,22 +649,30 @@ def merge_exact_records(records: list[dict[str, Any]], candidates: list[dict[str
 
     if merge_exact:
         for candidate in candidates:
-            if not candidate["auto_merge_eligible"]:
-                continue
             left, right = candidate["record_ids"]
+            pair = frozenset((left, right))
+            evidence_approved = pair in approved_pairs
+            if pair in rejected_pairs:
+                continue
+            if not candidate["auto_merge_eligible"] and not evidence_approved:
+                continue
             left_root, right_root = root(left), root(right)
             if left_root == right_root:
                 continue
             left_members = [record for record in records if root(record["id"]) == left_root]
             right_members = [record for record in records if root(record["id"]) == right_root]
             group_conflicts = []
+            rejected_group_pairs = []
             for left_member in left_members:
                 for right_member in right_members:
                     conflicts = identity_conflicts(left_member, right_member)
-                    if any(conflicts.values()):
+                    member_pair = frozenset((left_member["id"], right_member["id"]))
+                    if member_pair in rejected_pairs:
+                        rejected_group_pairs.append([left_member["id"], right_member["id"]])
+                    if any(conflicts.values()) and member_pair not in approved_pairs:
                         group_conflicts.append({"record_ids": [left_member["id"], right_member["id"]], "conflicts": sorted(key for key, value in conflicts.items() if value)})
-            if group_conflicts:
-                change_log.append({"action": "reject_transitive_merge", "candidate_id": candidate["candidate_id"], "group_conflicts": group_conflicts})
+            if rejected_group_pairs or group_conflicts:
+                change_log.append({"action": "reject_transitive_merge", "candidate_id": candidate["candidate_id"], "group_conflicts": group_conflicts, "explicitly_separated_pairs": rejected_group_pairs})
                 continue
             # Prefer the more complete/published record as stable survivor.
             def score(record_id: str) -> tuple[int, int, str]:
@@ -709,7 +719,9 @@ def merge_exact_records(records: list[dict[str, Any]], candidates: list[dict[str
         for record in group:
             id_map[record["id"]] = survivor_id
         if absorbed_ids:
-            change_log.append({"action": "merge_exact_duplicates", "survivor_id": survivor_id, "absorbed_record_ids": absorbed_ids, "field_conflicts_retained": conflicts, "absorbed_raw_entries": absorbed_raw_entries})
+            group_ids = set(record["id"] for record in group)
+            approved_candidate_ids = [candidate["candidate_id"] for candidate in candidates if frozenset(candidate["record_ids"]) in approved_pairs and set(candidate["record_ids"]).issubset(group_ids)]
+            change_log.append({"action": "merge_exact_duplicates", "survivor_id": survivor_id, "absorbed_record_ids": absorbed_ids, "field_conflicts_retained": conflicts, "absorbed_raw_entries": absorbed_raw_entries, "evidence_approved_candidate_ids": approved_candidate_ids})
     return merged_records, id_map, change_log
 
 
@@ -1107,6 +1119,41 @@ def render_formatted(records: list[dict[str, Any]], style: str = "gbt7714") -> s
     return "\n".join(lines) + ("\n" if lines else "")
 
 
+def render_csl_json(records: list[dict[str, Any]]) -> str:
+    items: list[dict[str, Any]] = []
+    type_map = {"article": "article-journal", "inproceedings": "paper-conference", "incollection": "chapter", "book": "book", "phdthesis": "thesis", "mastersthesis": "thesis", "techreport": "report", "misc": "document"}
+    def people(names: list[str]) -> list[dict[str, str]]:
+        values = []
+        for name in names:
+            if "," in name:
+                family, given = name.split(",", 1)
+                values.append({"family": family.strip(), "given": given.strip()})
+            else:
+                parts = name.split()
+                values.append({"family": parts[-1], "given": " ".join(parts[:-1])} if len(parts) > 1 and all(ord(char) < 128 for char in name) else {"literal": name})
+        return values
+
+    for record in records:
+        item: dict[str, Any] = {
+            "id": record.get("key") or record["id"], "type": type_map.get(record.get("entry_type"), "document"),
+            "title": record.get("title", ""), "author": people(record.get("authors", [])),
+            "editor": people(record.get("editors", [])), "translator": people(record.get("translators", [])),
+            "container-title": record.get("venue", ""), "volume": record.get("volume", ""),
+            "issue": record.get("issue", ""), "page": record.get("pages", ""), "DOI": record.get("doi", ""),
+            "URL": record.get("url", ""), "publisher": record.get("publisher", ""),
+            "publisher-place": record.get("address", ""), "edition": record.get("edition", ""),
+            "ISBN": record.get("isbn", ""), "note": record.get("note", ""),
+        }
+        if record.get("year"):
+            year = str(record["year"])
+            item["issued"] = {"date-parts": [[int(year)]]} if re.fullmatch(r"\d{1,4}", year) else {"raw": year}
+        if record.get("arxiv"):
+            item["archive"] = "arXiv"
+            item["archive_location"] = record["arxiv"]
+        items.append({key: value for key, value in item.items() if value not in ("", [], {})})
+    return json.dumps(items, ensure_ascii=False, indent=2) + "\n"
+
+
 def render_records(records: list[dict[str, Any]], target: str) -> str:
     if target == "json":
         return json.dumps({"records": records}, ensure_ascii=False, indent=2) + "\n"
@@ -1114,6 +1161,8 @@ def render_records(records: list[dict[str, Any]], target: str) -> str:
         return render_bibtex(records)
     if target == "ris":
         return render_ris(records)
+    if target == "csljson":
+        return render_csl_json(records)
     if target in {"gbt7714", "apa7"}:
         return render_formatted(records, target)
     raise CitationError(f"Unsupported target format: {target}")
@@ -1132,8 +1181,13 @@ def replace_cite_keys(body: str, key_map: dict[str, str]) -> str:
     return body
 
 
-def revise_numeric(manuscript: str, records: list[dict[str, Any]], merge_exact: bool = True, renumber: bool = True) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+def revise_numeric(manuscript: str, records: list[dict[str, Any]], merge_exact: bool = True, renumber: bool = True, approved_pairs: set[frozenset[str]] | None = None, rejected_pairs: set[frozenset[str]] | None = None) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    reference_headings = list(re.finditer(REFERENCE_HEADING_RE, manuscript))
+    if len(reference_headings) > 1:
+        raise CitationError("Multiple reference sections require explicit consolidation; automatic rewriting would risk deleting later content")
     body, heading, reference_text = split_reference_section(manuscript)
+    if heading and ("citation-skill-chapter-boundary" in reference_text or re.search(r"(?im)^#{1,6}\s+", reference_text) or re.search(r"\\(?:chapter|appendix)\b", reference_text)):
+        raise CitationError("Content after the reference section is ambiguous; consolidate one final bibliography before automatic rewriting")
     occurrences = extract_citations(body)
     number_to_original = {int(record["original_number"]): record["id"] for record in records if str(record.get("original_number", "")).isdigit()}
     missing = sorted({number for occurrence in occurrences for number in occurrence["numbers"] if number not in number_to_original})
@@ -1142,7 +1196,7 @@ def revise_numeric(manuscript: str, records: list[dict[str, Any]], merge_exact: 
     if len(number_to_original) != len([record for record in records if record.get("original_number") is not None]):
         raise CitationError("Cannot renumber safely: duplicate reference-list numbers")
     candidates = duplicate_candidates(records)
-    merged, id_map, merge_log = merge_exact_records(records, candidates, merge_exact)
+    merged, id_map, merge_log = merge_exact_records(records, candidates, merge_exact, approved_pairs, rejected_pairs)
     old_to_survivor = {number: id_map[record_id] for number, record_id in number_to_original.items()}
     cited_order = list(dict.fromkeys(old_to_survivor[number] for occurrence in occurrences for number in occurrence["numbers"]))
     remaining = [record["id"] for record in merged if record["id"] not in cited_order]

@@ -1,0 +1,8 @@
+{
+  "case_id": "SYNTHETIC-EXAMPLE",
+  "notice": "Synthetic minimal case only; not an organizer case or prepared official answer.",
+  "output_contract": {
+    "main_result": {"type": "string", "minLength": 1},
+    "required": ["main_result"]
+  }
+}

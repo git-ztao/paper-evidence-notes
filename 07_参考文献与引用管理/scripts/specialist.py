@@ -154,7 +154,7 @@ def command_apply(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     (output_dir / "references_reconciled.bib").write_text(bibtex_output, encoding="utf-8")
     (output_dir / "references_formatted.txt").write_text(convert_records(reconciled, args.style), encoding="utf-8")
     if args.target_format:
-        suffix = {"ris": ".ris", "bibtex": ".bib", "json": ".json", "gbt7714": ".txt", "apa7": ".txt"}[args.target_format]
+        suffix = {"ris": ".ris", "bibtex": ".bib", "json": ".json", "csljson": ".csl.json", "gbt7714": ".txt", "apa7": ".txt"}[args.target_format]
         (output_dir / ("references_export" + suffix)).write_text(convert_records(reconciled, args.target_format), encoding="utf-8")
     summary = {
         "passed": final_audit["passed"], "manuscript": manuscript_name, "records_before": len(records),
@@ -199,14 +199,14 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument("--output", required=True)
     convert = sub.add_parser("convert", help="convert a real bibliography file")
     convert.add_argument("--input", required=True)
-    convert.add_argument("--to", required=True, choices=["json", "bibtex", "ris", "gbt7714", "apa7"])
+    convert.add_argument("--to", required=True, choices=["json", "bibtex", "ris", "csljson", "gbt7714", "apa7"])
     convert.add_argument("--output", required=True)
     apply = sub.add_parser("apply", help="apply exact safe merges and synchronized citation updates")
     apply.add_argument("--manuscript", required=True)
     apply.add_argument("--library", action="append")
     apply.add_argument("--output-dir", required=True)
     apply.add_argument("--style", choices=["gbt7714", "apa7"], default="gbt7714")
-    apply.add_argument("--target-format", choices=["json", "bibtex", "ris", "gbt7714", "apa7"])
+    apply.add_argument("--target-format", choices=["json", "bibtex", "ris", "csljson", "gbt7714", "apa7"])
     apply.add_argument("--snapshot")
     apply.add_argument("--reviews")
     apply.add_argument("--no-merge", action="store_true")

@@ -1,0 +1,42 @@
+{
+  "schema_version": "2.0",
+  "notice": "SYNTHETIC DECISIONS ONLY; demonstrates the complete prepare-to-complete interface.",
+  "citation_edits": [],
+  "duplicate_decisions": [
+    {
+      "candidate_id": "dup:synthetic-b1:synthetic-b2",
+      "decision": "approve_merge",
+      "source_id": "",
+      "evidence_quote": "",
+      "evidence_location": "",
+      "rationale": "Exact normalized DOI, title, ordered authors and year agree in the synthetic input records."
+    }
+  ],
+  "metadata_corrections": [],
+  "reviews": [
+    {
+      "occurrence_id": "cite-0001",
+      "support_status": "supported",
+      "evidence_quote": "Synthetic Citation Parsing demonstrates the example parsing operation.",
+      "evidence_location": "synthetic-source-a, abstract, sentence 1",
+      "source_id": "synthetic-source-a",
+      "rationale": "The synthetic sentence directly supports the example parsing claim."
+    },
+    {
+      "occurrence_id": "cite-0002",
+      "support_status": "supported",
+      "evidence_quote": "Synthetic Reference Numbering demonstrates the example numbering operation.",
+      "evidence_location": "synthetic-source-b, abstract, sentence 1",
+      "source_id": "synthetic-source-b",
+      "rationale": "The synthetic sentence directly supports the example numbering claim."
+    },
+    {
+      "occurrence_id": "cite-0003",
+      "support_status": "supported",
+      "evidence_quote": "Synthetic Reference Numbering demonstrates the example numbering operation.",
+      "evidence_location": "synthetic-source-b, abstract, sentence 1",
+      "source_id": "synthetic-source-b",
+      "rationale": "The third citation resolves to the same synthetic work."
+    }
+  ]
+}

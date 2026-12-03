@@ -19,10 +19,10 @@ from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
-from citation_core import CitationError, build_audit
+from citation_core import CitationError, build_audit, metadata_delta
 
 DOMAIN = "reference-citation-management"
-REQUIRED_ARTIFACTS = ["manuscript_revised.md", "references_reconciled.json", "citation_audit.json", "duplicate_candidates.json"]
+REQUIRED_ARTIFACTS = ["manuscript_revised.md", "references_reconciled.json", "citation_audit.json", "duplicate_candidates.json", "evidence_registry.json", "change_diff.md"]
 REQUIRED_ITEM_FIELDS = ["claim", "source_id", "paragraph_id", "location", "quote", "status"]
 ALLOWED_STATUS = {"reported", "inferred", "not_reported", "conflict", "unverified", "partial", "success", "blocked"}
 TEXT_EXT = {".txt", ".md", ".json", ".csv", ".tsv", ".xml", ".html", ".htm", ".tex", ".bib", ".ris", ".enw", ".ciw", ".nbib", ".yaml", ".yml"}
@@ -332,6 +332,50 @@ def original_blocks(work_dir: Path) -> list[dict[str, Any]]:
     return blocks
 
 
+def validate_source_bound_evidence(audit: dict[str, Any], artifacts: dict[str, Any], add: Any) -> None:
+    registry = artifacts.get("evidence_registry.json")
+    sources: dict[str, dict[str, Any]] = {}
+    add("evidence_registry_object", isinstance(registry, dict) and isinstance(registry.get("sources"), list))
+    if isinstance(registry, dict) and isinstance(registry.get("sources"), list):
+        for index, source in enumerate(registry["sources"]):
+            if not isinstance(source, dict) or not source.get("source_id"):
+                add(f"evidence_source[{index}].valid", False, "source_id required")
+                continue
+            source_id = str(source["source_id"])
+            text = source.get("text", source.get("raw", ""))
+            valid = source_id not in sources and source.get("independent") is True and bool(source.get("retrieved_at")) and isinstance(text, str) and bool(text.strip())
+            add(f"evidence_source[{index}].provenance", valid, source_id)
+            if valid:
+                sources[source_id] = source
+    for occurrence in audit.get("citation_occurrences", []):
+        status = str(occurrence.get("support_status", "unverified"))
+        if status == "unverified":
+            continue
+        source = sources.get(str(occurrence.get("source_id", "")))
+        add(f"support[{occurrence['occurrence_id']}].registered_source", source is not None, str(occurrence.get("source_id", "")))
+        if source:
+            text = source.get("text", source.get("raw", ""))
+            add(f"support[{occurrence['occurrence_id']}].quote_in_source", norm(occurrence.get("evidence_quote")) in norm(text), "quote must occur verbatim in the declared independent source")
+    reconciled = artifacts.get("references_reconciled.json", {})
+    final_records = reconciled.get("records", []) if isinstance(reconciled, dict) else []
+    record_by_id = {str(record.get("id")): record for record in final_records if isinstance(record, dict)}
+    for index, verification in enumerate(audit.get("metadata_verification", [])):
+        if verification.get("status") != "match":
+            continue
+        source = sources.get(str(verification.get("source_id", "")))
+        metadata = source.get("metadata") if source else None
+        final_record = record_by_id.get(str(verification.get("record_id", "")))
+        add(f"metadata[{index}].registered_record", isinstance(metadata, dict) and isinstance(final_record, dict), str(verification.get("source_id", "")))
+        if isinstance(metadata, dict) and isinstance(final_record, dict):
+            try:
+                deltas, uncompared = metadata_delta(final_record, metadata)
+                add(f"metadata[{index}].source_bound_fields", not deltas, str(deltas))
+            except (KeyError, TypeError, AttributeError) as exc:
+                add(f"metadata[{index}].source_bound_fields", False, str(exc))
+    redline = artifacts.get("change_diff.md")
+    add("change_diff_present", isinstance(redline, str) and bool(redline.strip()), "editable before/after diff required")
+
+
 def validate(draft_path: Path, work_dir: Path, output_dir: Path) -> dict[str, Any]:
     draft = jload(draft_path)
     if not isinstance(draft, dict):
@@ -419,6 +463,8 @@ def validate(draft_path: Path, work_dir: Path, output_dir: Path) -> dict[str, An
             actual_audit = build_audit(manuscript, reconciled_records, "delivered-manuscript")
             actual_errors = [issue for issue in actual_audit["issues"] if str(issue.get("severity", "")).lower() == "error"]
             add("delivered_audit_recomputed", not actual_errors, json.dumps(actual_errors, ensure_ascii=False))
+            ambiguous_identities = [issue for issue in actual_audit["issues"] if issue.get("code") == "ambiguous_author_date"]
+            add("citation_identity_unique", not ambiguous_identities, "Ambiguous author-year citations must be disambiguated before success")
             signature_fields = ("occurrence_id", "kind", "marker", "start", "end", "claim_text", "record_ids")
             actual_signatures = [{field: item.get(field) for field in signature_fields} for item in actual_audit["citation_occurrences"]]
             supplied_signatures = [{field: item.get(field) for field in signature_fields} for item in domain_audit.get("citation_occurrences", [])]
@@ -458,6 +504,7 @@ def validate(draft_path: Path, work_dir: Path, output_dir: Path) -> dict[str, An
                 add(f"metadata[{index}].match", item.get("status") == "match", str(item.get("status")))
                 add(f"metadata[{index}].provenance", bool(item.get("source_id") and item.get("retrieved_at")), "source_id and retrieved_at required")
                 add(f"metadata[{index}].field_evidence", isinstance(item.get("field_deltas"), list) and isinstance(item.get("uncompared_fields"), list), "field comparison evidence required")
+    validate_source_bound_evidence(domain_audit, artifacts, add)
     passed = all(check["pass"] for check in checks)
     report = {
         "domain": DOMAIN, "passed": passed, "check_count": len(checks), "checks": checks,
@@ -526,6 +573,11 @@ def selftest() -> dict[str, Any]:
         artifacts = {
             "manuscript_revised.md": revised_text,
             "references_reconciled.json": {"records": [final_record]}, "citation_audit.json": audit, "duplicate_candidates.json": [],
+            "evidence_registry.json": {"sources": [
+                {"source_id": "sample.md", "retrieved_at": "synthetic-example", "independent": True, "raw": "Condition A improved accuracy by 3 percent."},
+                {"source_id": "synthetic-independent-source", "retrieved_at": "synthetic-example", "independent": True, "raw": "Synthetic metadata", "metadata": dict(final_record)}
+            ]},
+            "change_diff.md": "# Change diff\n\nSynthetic selftest change.\n",
         }
         draft = {
             "case_id": "SYNTHETIC-EXAMPLE", "status": "success", "summary": "Synthetic self-test only.", "main_result": "synthetic",
@@ -537,7 +589,7 @@ def selftest() -> dict[str, Any]:
         draft_path = work / "draft.json"
         jdump(draft_path, draft)
         outcome = finalize(draft_path, work, out)
-        assert outcome["passed"], outcome
+        assert outcome["passed"], [check for check in jload(out / "validation_report.json")["checks"] if not check["pass"]]
         result = jload(out / "result.json")
         assert result["case_id"] == "SYNTHETIC-EXAMPLE" and result["main_result"] == "synthetic"
         assert "result.json" in result["artifacts"]
