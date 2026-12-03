@@ -11,6 +11,7 @@
 | `label_map.json` | 人 | 每个 `\label` 推演出的实际编号 |
 | `reproduce.md` | 人 | 复现清单（照着做就能重跑） |
 | `reproduce.json` | 下游程序 | 同上的机读版 |
+| `run-record.json` | 严格契约场景 | `result.json` 禁止额外字段时保留完整审计 |
 
 ---
 
@@ -19,7 +20,7 @@
 ```jsonc
 {
   "case_id": "latex-case",          // 来自 case.json 的 case_id/id，缺省为 latex-case
-  "skill": {"name": "latex-build-checker", "version": "1.1.0"},
+  "skill": {"name": "latex-build-checker", "version": "2.0.0"},
   "question": null,                  // case.json 里的 question/task 原样透传
   "status": "success|partial|error",
   "status_reason": ["..."],          // 人类可读，至少一条
@@ -40,7 +41,13 @@
     "runs": 3,
     "planned_runs": 4,
     "round_plan": [{"step": 1, "tool": "latex", "why": "..."}],
-    "would_add": ["..."]             // 只有 static 模式有：真编译才能得到的东西
+    "would_add": ["..."],            // static 模式记录真编译才能补充的证据
+    "pdf": "build-.../paper.pdf",   // 仅真实收敛且结构校验有效时出现
+    "preview": "build-.../paper-preview.png",
+    "pass_logs": ["build-.../pass-01-pdflatex.stdout.log"],
+    "pdf_validation": {"valid": true},
+    "visual_check": {"rendered": true, "human_reviewed": false},
+    "budget_seconds": 600
   },
   "checks": {
     "errors": 0, "warns": 0, "notes": 3,
@@ -103,17 +110,17 @@
 | 没有 `.tex`，或没有任何文件含 `\documentclass` | `error` |
 | 存在 `severity == "error"` 的 finding | `partial` |
 | 无引擎（`build.mode == "static"`） | `partial` |
-| 真编译未收敛、PDF 没生成、契约字段未落实 | `partial` |
+| 真编译未收敛、PDF 没生成、独立 PDF 工具缺失或拒绝读取、契约字段未落实 | `partial` |
 | 真编译收敛且无未完成项 | `success` |
 
 注意：**无引擎一定是 `partial`**。这是有意的——静态检查做得再好，也没验证过产物。
-`status_reason` 会写明是哪一种 `partial`。
+`status_reason` 会写明是哪一种 `partial`。最终写盘前会再次按 `output_contract` 绑定字段；严格 `additionalProperties: false` 时只把允许字段写入 `result.json`，完整审计转存 `run-record.json`。契约降级同步更新状态与原因，终端摘要采用投影后的最终状态。
 
 ---
 
 ## diff
 
-有原稿与改稿时才有值：
+有原稿与改稿，或以 `--baseline` 对比原工程与工作稿时才有值：
 
 ```jsonc
 {
@@ -149,9 +156,7 @@
 }
 ```
 
-`number` 是**推演值**：按 `\section`/`\caption`/`equation` 的计数顺序算出来的。
-它用于核对"正文说的图 3 是不是真的图 3"，不是替代编译器。
-`\input` 子文件里的标签 `number` 为 `null` 且带 `"external": true`。
+`number` 是**推演值**：按字面 `\input/\include` 的出现位置展开全文，再依 `\chapter`/`\section`/`\caption`/编号公式环境计算，处理章节重置、附录字母和显式计数器。`\includeonly` 与 `\iffalse...\fi` 不参与未执行分支的展开。它用于核对交叉引用，不替代真实编译；动态宏包含记录为不确定性，不猜测目标。所有可定位标签保留原工程相对路径和行号。
 
 ---
 

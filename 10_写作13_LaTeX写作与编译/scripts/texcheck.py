@@ -76,6 +76,7 @@ class Report(object):
             "root_cause": root_cause,
             "fix": fix,
             "evidence": evidence,
+            "_source_abs": src.path,
         }
         item.update(extra)
         self.items.append(item)
@@ -592,8 +593,8 @@ def check_tabular(scan, rep):
                             % (total, limit),
                     root_cause="各列固定宽度之和加上列间距超过了 \\textwidth，"
                                "成品里表格会探出页边或在右侧被裁掉",
-                    fix="缩小 p{...} 的宽度、减少列数，或用 "
-                        "\\resizebox{\\textwidth}{!}{...}",
+                    fix="缩小 p{...} 的宽度、减少列数，或按内容改用 tabularx/longtable；"
+                        "不要用 \\resizebox 整体缩放来掩盖溢出",
                     evidence="列格式 {%s}，列间距按默认 6pt 计" % spec)
         for row in _rows(scan, span, spans):
             if _is_rule_row(row["text"]):

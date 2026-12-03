@@ -1,5 +1,5 @@
 name: latex-build-checker
-version: 1.0.0
+version: 2.0.0
 description: >-
   Check and repair LaTeX source: locate the structural causes that break a build
   (braces, environments, math mode, table columns, missing packages), resolve

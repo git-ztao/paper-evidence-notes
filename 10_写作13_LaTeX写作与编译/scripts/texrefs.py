@@ -35,7 +35,8 @@ NOTE = texcheck.NOTE
 
 REF_CMDS = {
     "ref": "any", "pageref": "any", "autoref": "any", "nameref": "any",
-    "cref": "any", "Cref": "any", "eqref": "equation",
+    "cref": "any", "Cref": "any", "crefrange": "any", "Crefrange": "any",
+    "eqref": "equation",
 }
 CITE_CMDS = ("cite", "citep", "citet", "citealt", "citealp", "citeauthor",
              "citeyear", "parencite", "textcite", "autocite", "footcite",
@@ -49,7 +50,7 @@ CHAPTERED_CLASSES = ("report", "book", "memoir", "scrreprt", "scrbook",
 MULTILINE_MATH = ("align", "align*", "gather", "gather*", "eqnarray",
                   "eqnarray*", "multline", "multline*", "flalign", "flalign*",
                   "alignat", "alignat*")
-SINGLE_MATH = ("equation", "equation*", "displaymath", "math")
+SINGLE_MATH = ("equation", "equation*")
 NUMBERED_MATH = MULTILINE_MATH + SINGLE_MATH
 
 BIB_REQUIRED = {
@@ -74,9 +75,9 @@ HARDCODED = [
      "图"),
     (re.compile(r"(?<![A-Za-z])表\s*(\d+)(?:\s*[-.]\s*(\d+))?"), "table", "表"),
     (re.compile(r"式\s*[（(]\s*(\d+)\s*[）)]"), "equation", "式"),
-    (re.compile(r"\bFig(?:ure)?\.?\s*(\d+)"), "figure", "Fig."),
-    (re.compile(r"\bTab(?:le)?\.?\s*(\d+)"), "table", "Table"),
-    (re.compile(r"\bEq(?:uation)?\.?\s*\((\d+)\)"), "equation", "Eq."),
+    (re.compile(r"\bFig(?:ure)?\.?\s*(\d+)(?:\s*[-.]\s*(\d+))?"), "figure", "Fig."),
+    (re.compile(r"\bTab(?:le)?\.?\s*(\d+)(?:\s*[-.]\s*(\d+))?"), "table", "Table"),
+    (re.compile(r"\bEq(?:uation)?\.?\s*\((\d+)(?:\s*[-.]\s*(\d+))?\)"), "equation", "Eq."),
 ]
 
 
@@ -107,6 +108,7 @@ class Counters(object):
         self.figure = 0
         self.table = 0
         self.equation = 0
+        self.issued = {"figure": set(), "table": set(), "equation": set()}
         self.appendix = False
         self.float_ctx = []          # stack of {"kind", "number"}
 
@@ -124,17 +126,18 @@ class Counters(object):
         self.subsubsection += 1
 
     # -- display ---------------------------------------------------------
+    def chapter_label(self):
+        return _alpha(self.chapter) if self.appendix else "%d" % self.chapter
+
     def section_label(self):
-        if self.appendix:
-            base = _alpha(self.section)
-        elif self.chaptered:
+        if self.chaptered:
+            chapter = self.chapter_label()
             if self.section == 0:
-                # Between \chapter and the first \section the current label is
-                # the chapter number alone, not "1.0".
-                base = "%d" % self.chapter if self.chapter else "0"
+                base = chapter if self.chapter else ("A" if self.appendix else "0")
             else:
-                base = ("%d.%d" % (self.chapter, self.section)
-                        if self.chapter else "%d" % self.section)
+                base = (chapter + ".%d" % self.section) if self.chapter else "%d" % self.section
+        elif self.appendix:
+            base = _alpha(self.section)
         else:
             base = "%d" % self.section
         if self.subsection:
@@ -146,12 +149,12 @@ class Counters(object):
     def float_number(self, kind):
         n = self.figure if kind == "figure" else self.table
         if self.chaptered and self.chapter:
-            return "%d.%d" % (self.chapter, n)
+            return "%s.%d" % (self.chapter_label(), n)
         return "%d" % n
 
     def equation_number(self):
         if self.chaptered and self.chapter:
-            return "%d.%d" % (self.chapter, self.equation)
+            return "%s.%d" % (self.chapter_label(), self.equation)
         return "%d" % self.equation
 
 
@@ -238,7 +241,8 @@ def collect_labels(scan):
             target = "table"
         if key not in out:
             out[key] = {"key": key, "kind": target,
-                        "file": scan["source"].name, "line": item["line"]}
+                        "file": scan["source"].name, "line": item["line"],
+                        "source_path": scan["source"].path}
     return out
 
 
@@ -248,7 +252,7 @@ def unresolved_refs(scan, known_labels):
     for cmd in scan["commands"]:
         if cmd["name"] not in REF_CMDS:
             continue
-        for key in _split_keys(cmd.get("arg")):
+        for key in command_ref_keys(cmd):
             if key not in known_labels:
                 out.append({"key": key, "cmd": cmd["name"],
                             "line": cmd["line"], "offset": cmd["offset"]})
@@ -322,14 +326,15 @@ def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
                                 entries.append((row_start, row_end, None))
                             else:
                                 counters.equation += 1
-                                entries.append((row_start, row_end,
-                                                counters.equation_number()))
+                                issued_number = counters.equation_number()
+                                counters.issued["equation"].add(issued_number)
+                                entries.append((row_start, row_end, issued_number))
                         math_rows[span["start"]] = {"end": span["stop"],
                                                     "rows": entries}
                 if name in ("figure", "table", "figure*", "table*"):
                     counters.float_ctx.append({
                         "kind": "figure" if name.startswith("figure") else "table",
-                        "number": None, "starred": name.endswith("*"),
+                        "number": None, "starred": False,
                         "env": id(item),
                     })
             else:
@@ -348,10 +353,24 @@ def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
         cmd = item
         name = cmd["name"]
 
-        if name == "chapter" and not _starred(src, cmd, name):
+        if name in ("setcounter", "addtocounter"):
+            target = (cmd.get("arg") or "").strip()
+            try:
+                value = int((cmd.get("arg2") or "").strip())
+            except ValueError:
+                value = None
+            if value is not None and target in ("chapter", "section", "subsection",
+                                                "subsubsection", "figure", "table", "equation"):
+                current = getattr(counters, target)
+                setattr(counters, target, value if name == "setcounter" else current + value)
+        elif name == "chapter" and not _starred(src, cmd, name):
             counters.chapter += 1
             counters.section = 0
             counters.subsection = 0
+            counters.subsubsection = 0
+            counters.figure = 0
+            counters.table = 0
+            counters.equation = 0
         elif name == "section" and not _starred(src, cmd, name):
             if counters.appendix:
                 pass
@@ -362,6 +381,13 @@ def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
             counters.step_subsubsection()
         elif name == "appendix":
             counters.appendix = True
+            counters.chapter = 0
+            counters.section = 0
+            counters.subsection = 0
+            counters.subsubsection = 0
+            counters.figure = 0
+            counters.table = 0
+            counters.equation = 0
         elif name == "caption":
             if counters.float_ctx:
                 ctx = counters.float_ctx[-1]
@@ -371,6 +397,7 @@ def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
                     else:
                         counters.table += 1
                     ctx["number"] = counters.float_number(ctx["kind"])
+                    counters.issued[ctx["kind"]].add(ctx["number"])
         elif name == "label":
             key = (cmd.get("arg") or "").strip()
             if not key:
@@ -402,13 +429,13 @@ def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
                 continue
             labels[key] = {"key": key, "kind": ctx_kind, "number": number,
                            "file": src.name, "line": cmd["line"],
-                           "offset": cmd["offset"]}
+                           "source_path": src.path, "offset": cmd["offset"]}
             label_order.append(key)
         elif name in REF_CMDS:
-            for key in _split_keys(cmd.get("arg")):
+            for key in command_ref_keys(cmd):
                 refs.append({"key": key, "cmd": name, "file": src.name,
                              "line": cmd["line"], "offset": cmd["offset"],
-                             "wants": REF_CMDS[name]})
+                             "source_path": src.path, "wants": REF_CMDS[name]})
         elif name in CITE_CMDS:
             for key in _split_keys(cmd.get("arg")):
                 cites.append({"key": key, "cmd": name, "file": src.name,
@@ -514,7 +541,9 @@ def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
         if key not in seen:
             seen.add(key)
             cited.append(key)
-        if (bib_entries or manual) and key not in bib_entries and key not in manual:
+        # A declared but empty .bib is still a bibliography: every cited key is
+        # unresolved. Testing only parsed entries would silently waive this case.
+        if (bib_texts or manual) and key not in bib_entries and key not in manual:
             where = cite_reports.setdefault(cite["source_path"], texcheck.Report(cite_sources[cite["source_path"]]))
             where.add("UNDEFINED_CITE", ERROR, offset=cite["offset"],
                     message="\\cite{%s} 在 .bib 中找不到该键" % key,
@@ -578,6 +607,7 @@ def resolve(scan, bib_files=None, bib_texts=None, main_dir=None,
         "counters": {"chapter": counters.chapter, "section": counters.section,
                      "figure": counters.figure, "table": counters.table,
                      "equation": counters.equation},
+        "issued_numbers": {kind: sorted(values) for kind, values in counters.issued.items()},
         "labels": ([labels[k] for k in label_order]
                    + [{"key": k, "kind": v.get("kind"), "number": None,
                        "file": v.get("file"), "line": v.get("line"),
@@ -640,13 +670,22 @@ def _split_keys(arg):
     return [k.strip() for k in arg.split(",") if k.strip()]
 
 
-def _hardcoded_refs(scan, counters):
-    """Hand-typed '图 3' / 'Fig. 2' whose number cannot exist."""
+def command_ref_keys(cmd):
+    """Resolve one-key references and both endpoints of cref ranges."""
+    keys = _split_keys(cmd.get("arg"))
+    if cmd["name"] in ("crefrange", "Crefrange"):
+        keys.extend(_split_keys(cmd.get("arg2")))
+    return keys
+
+
+def _hardcoded_refs(scan, counters, issued=None):
+    """Hand-typed references whose exact issued number cannot exist."""
     src = scan["source"]
     text = src.text
     masked = _mask_non_prose(scan)
-    maxima = {"figure": counters.figure, "table": counters.table,
-              "equation": counters.equation}
+    maxima = (dict(counters) if isinstance(counters, dict) else
+              {"figure": counters.figure, "table": counters.table,
+               "equation": counters.equation})
     found = []
     for pattern, kind, prefix in HARDCODED:
         for match in pattern.finditer(masked):
@@ -655,12 +694,18 @@ def _hardcoded_refs(scan, counters):
                 number = int(raw)
             except (TypeError, ValueError):
                 continue
+            groups = match.groups()
+            chapter = groups[1] if len(groups) > 1 else None
+            candidate = raw + ("." + chapter if chapter else "")
             cap = maxima.get(kind, 0)
-            if cap and number <= cap:
+            if issued is not None:
+                allowed = set(issued.get(kind) or [])
+                cap = len(allowed)
+                if candidate in allowed:
+                    continue
+            elif cap and number <= cap:
                 continue
-            if not cap and number > 0:
-                pass
-            found.append({"kind": kind, "prefix": prefix, "number": raw,
+            found.append({"kind": kind, "prefix": prefix, "number": candidate,
                           "max": cap, "offset": match.start(),
                           "line": src.pos(match.start())[0]})
     found.sort(key=lambda x: x["offset"])
@@ -728,7 +773,7 @@ def _mask_non_prose(scan):
 
 
 # --------------------------------------------------------------------- .bib
-BIB_START = re.compile(r"@\s*(\w+)\s*[{(]\s*([^,\s]+)\s*,", re.I)
+BIB_START = re.compile(r"@\s*(\w+)\s*([{(])\s*([^,\s]+)\s*,", re.I)
 
 
 def parse_bib(content, filename="refs.bib"):
@@ -736,10 +781,10 @@ def parse_bib(content, filename="refs.bib"):
     entries, issues = [], []
     for match in BIB_START.finditer(content):
         entry_type = match.group(1)
-        key = match.group(2)
+        open_ch = match.group(2)
+        key = match.group(3)
         if entry_type.lower() in ("comment", "string", "preamble"):
             continue
-        open_ch = content[match.end() - 1]
         close_ch = "}" if open_ch == "{" else ")"
         body_start = match.end()
         depth = 1
@@ -756,9 +801,14 @@ def parse_bib(content, filename="refs.bib"):
                 if depth == 0:
                     break
             i += 1
+        closed = i < len(content) and content[i] == close_ch and depth == 0
         body = content[body_start:i]
         line = content.count("\n", 0, match.start()) + 1
         fields = _bib_fields(body)
+        if not closed:
+            issues.append({"code": "BIB_UNCLOSED_ENTRY", "key": key,
+                           "file": filename, "line": line,
+                           "message": "文献 %s 的条目括号未闭合" % key})
         if not fields:
             issues.append({"code": "BIB_EMPTY_ENTRY", "key": key,
                            "file": filename, "line": line,

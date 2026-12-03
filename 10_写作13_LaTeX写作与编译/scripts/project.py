@@ -1,5 +1,6 @@
 """Stage editable TeX sources and record exact original/revised changes."""
 import difflib
+import copy
 import hashlib
 import json
 import os
@@ -109,6 +110,44 @@ def diff(old, new, root):
     ))
 
 
+def compare_trees(root, baseline):
+    """Return real content changes between an original tree and a work copy."""
+    root, baseline = Path(root).resolve(), Path(baseline).resolve()
+
+    def inventory(tree):
+        rows = {}
+        for directory, dirs, files in os.walk(tree):
+            cur = Path(directory)
+            dirs[:] = [d for d in sorted(dirs) if d not in BLOCK_DIR and not linked(cur / d)]
+            for name in sorted(files):
+                path = cur / name
+                if path.suffix.lower() not in EDITABLE | ASSETS or linked(path):
+                    continue
+                if name.lower() in {"case.json", "task.md"}:
+                    continue
+                rel = path.relative_to(tree).as_posix()
+                rows[rel] = path
+        return rows
+
+    current, original = inventory(root), inventory(baseline)
+    changes, patches = [], []
+    for rel in sorted(set(current) | set(original)):
+        before, after = original.get(rel), current.get(rel)
+        before_hash = digest(before) if before else None
+        after_hash = digest(after) if after else None
+        if before_hash == after_hash:
+            continue
+        action = "added" if before is None else "deleted" if after is None else "modified"
+        changes.append({"action": action, "path": rel,
+                        "before_sha256": before_hash, "after_sha256": after_hash})
+        if before and after and before.suffix.lower() in EDITABLE and after.suffix.lower() in EDITABLE:
+            patches.append("".join(difflib.unified_diff(
+                before.read_text(encoding="utf-8-sig", errors="replace").splitlines(keepends=True),
+                after.read_text(encoding="utf-8-sig", errors="replace").splitlines(keepends=True),
+                fromfile="original/" + rel, tofile="revised/" + rel)))
+    return changes, "".join(patches)
+
+
 def specs(v):
     if isinstance(v, list):
         out = {}
@@ -132,6 +171,29 @@ def specs(v):
     return {}
 
 
+def conform(value, spec):
+    """Recursively apply object/list shapes, including additionalProperties."""
+    if not isinstance(spec, dict):
+        return value
+    if isinstance(value, list) and isinstance(spec.get("items"), dict):
+        return [conform(item, spec["items"]) for item in value]
+    if not isinstance(value, dict):
+        return value
+    props = spec.get("properties") if isinstance(spec.get("properties"), dict) else {}
+    out = dict(value)
+    for key, child in props.items():
+        if key in out:
+            out[key] = conform(out[key], child)
+    additional = spec.get("additionalProperties", True)
+    if additional is False:
+        return {key: out[key] for key in props if key in out}
+    if isinstance(additional, dict):
+        for key in list(out):
+            if key not in props:
+                out[key] = conform(out[key], additional)
+    return out
+
+
 def good(value, spec):
     types = {"string": str, "array": list, "object": dict, "integer": int,
              "number": (int, float), "boolean": bool, "null": type(None)}
@@ -153,6 +215,13 @@ def good(value, spec):
             props = spec.get("properties")
             if isinstance(props, dict) and any(k in value and not good(value[k], p) for k,p in props.items()):
                 return False
+            if spec.get("additionalProperties") is False and isinstance(props, dict):
+                if any(k not in props for k in value):
+                    return False
+            if isinstance(spec.get("additionalProperties"), dict) and isinstance(props, dict):
+                extra = spec["additionalProperties"]
+                if any(k not in props and not good(v, extra) for k, v in value.items()):
+                    return False
     else:
         return True
     if isinstance(typ, list):
@@ -183,6 +252,7 @@ def bind_contract(result, case, overrides):
             continue
         value = (result.get(k) if k in locked else
                  (overrides[k] if k in overrides else result.get(k, alias.get(k))))
+        value = conform(value, spec)
         if (value is None and k not in result and k not in overrides and k not in alias) or not good(value, spec):
             pending.append(k)
             if k not in locked:
@@ -196,12 +266,27 @@ def bind_contract(result, case, overrides):
     if pending:
         if defaults == "success":
             defaults = "partial"
+        reason = "输出契约字段未满足：" + "、".join(pending)
+        result.setdefault("status_reason", []).append(reason)
         result["uncertainty"].append({"kind": "output_contract", "fields": pending,
-                                      "note": "保留原字段；请按案例真实含义通过 --contract-values 补足未绑定项"})
+                                      "note": reason + "；请按案例真实含义通过 --contract-values 补足"})
     if isinstance(choices, list):
         label = next((x for x in status_alts[defaults] if x in choices), None)
         if label is None:
-            result["uncertainty"].append({"kind": "status_contract", "note": "没有与实际完成度对应的可识别状态枚举"})
+            reason = "没有与实际完成度对应的可识别状态枚举"
+            result["uncertainty"].append({"kind": "status_contract", "note": reason})
+            result.setdefault("status_reason", []).append(reason)
+            if defaults == "success":
+                defaults = "partial"
+                label = next((x for x in status_alts["partial"] if x in choices), None)
         result["status"] = label or defaults
     else:
         result["status"] = defaults
+    projected = bool(isinstance(contract, dict) and contract.get("additionalProperties") is False)
+    internal_audit = copy.deepcopy(result) if projected else None
+    if projected:
+        for key in list(result):
+            if key not in fields:
+                del result[key]
+    return {"projected": projected, "valid": good(result, contract) if contract else True,
+            "audit": internal_audit}

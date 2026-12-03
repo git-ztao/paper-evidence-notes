@@ -3,7 +3,7 @@
 判断一份 `.tex` 能不能编译、错在哪一行、改稿改对没有、别人能否复现——
 并且**在没有装 TeX 的机器上也能给出其中大部分答案**。
 
-版本 1.1.0。匹配附件第 10 题「写作13｜LaTeX 写作与编译」(`product-arena-07-865de7e4`)。
+版本 2.0.0。匹配附件第 10 题「写作13｜LaTeX 写作与编译」(`product-arena-07-865de7e4`)。
 
 ## 它解决什么
 
@@ -48,7 +48,7 @@ python scripts/texcheck.py paper.tex
 
 ## 编译和修改闭环
 
-按实际任务在工作副本修稿，用 `--main` 锁定入口，保留各文件原相对路径。新版在独立的构建目录运行，为直接 TeX 引擎按真实中间文件选择 BibTeX/Biber，记录调用与各轮内容指纹。只有当真实引擎通过、产物存在、日志不要求重跑且源文件没有变化，才正式列出 PDF。首次构建可验证，不能据此宣称另一系统会生成字节完全相同的 PDF。
+按 `/input/task.md` 和实际案例在工作副本修稿，用 `--main` 锁定入口，保留各文件原相对路径。修稿后用 `--baseline <原工程>` 生成真实变更记录；直接 TeX 引擎按实际 `.aux/.bcf` 与 `biblatex` 后端选择 BibTeX/BibTeX8/Biber，记录每轮命令、退出码、日志与辅助文件指纹。引擎和后端共享默认 600 秒预算。只有真实进程通过、辅助状态稳定、日志不要求重跑、源文件未变化且 PDF 通过结构检查及 `pdfinfo`/`pdftoppm` 独立核验后，才列出 PDF；可用时另生成首页 PNG，人工版式检查仍单列。首次构建可验证，不能据此宣称另一系统会生成字节完全相同的 PDF。
 
 [构建验证、命令和 GitHub 同类 Skill](references/build-verification.md) 记录了运行边界、案例字段接入和借鉴点。
 
@@ -59,6 +59,12 @@ python scripts/harness_entry.py --input examples/ok       --out out-ok       --s
 python scripts/harness_entry.py --input examples/bad      --out out-bad      --static-only
 python scripts/harness_entry.py --input examples/revision --out out-revision --static-only
 python scripts/harness_entry.py --input examples/split    --out out-split    --static-only
+
+# 修稿闭环：original 是未编辑工程，work 是实际工作副本
+python scripts/harness_entry.py --input work --baseline original --out out-repaired
+
+# 离线自测与 Harbor 包体预检；驱动替身不冒充真实 TeX 编译
+python scripts/selftest.py --report selftest-report.json
 ```
 
 ## 能力边界（写清楚，不含糊）
@@ -85,8 +91,7 @@ python scripts/harness_entry.py --input examples/split    --out out-split    --s
 
 - **不猜"编号正确但指向错对象"**：图 3 确实存在、但正文想指的是图 4 —— 这需要作者意图，
   猜错的代价比不报高，因此只报"编号超出范围"这种可以确证的情况。
-- **`\input` 子文件不做出现在检查**：子文件没有 `\documentclass` 本来就不是错误；它的结构问题
-  照常检查，标签并入全局解析表，但编号模拟只覆盖主文件（`uncertainty` 会说明）。
+- **`\input` 子文件不当独立文档**：子文件没有 `\documentclass` 本来就不是错误；结构问题按各自相对路径报告，字面 `\input/\include` 按出现位置展开后推演全文标签编号，并尊重 `\includeonly` 和 `\iffalse...\fi`。同名子文件保留相对路径；含宏的动态包含显式记为未解析，仍以真实构建为准。
 - **`tikzpicture` 里的 `&`** 会被当作错位对齐符报出（tikz 矩阵之外确实是错误，
   矩阵之内则是误报）。中文论文里 tikz 用得少，这个取舍已在 `check-codes.md` 记录。
 - **命令词表不可能穷尽**：不在表里的命令只报 `note` 级；只有与已知命令相差一个字符时才升级为

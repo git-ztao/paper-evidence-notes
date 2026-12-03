@@ -67,7 +67,7 @@ def packages_from_log(log_text):
             continue
         date = ""
         version = ""
-        date_match = re.match(r"(\d{4}/\d{2}/\d{2})\s+(\S+)", rest)
+        date_match = re.match(r"(\d{4}[-/]\d{2}[-/]\d{2})(?:\s+(\S+))?", rest)
         if date_match:
             date = date_match.group(1)
             version = date_match.group(2)

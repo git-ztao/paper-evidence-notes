@@ -106,6 +106,7 @@
 | `BIB_DUPLICATE_KEY` | warn | `.bib` 里键重复 | 改名 |
 | `BIB_EMPTY_ENTRY` | warn | 条目解析不出字段 | 检查括号是否配对 |
 | `BIB_NO_ENTRIES` | warn | `.bib` 非空但一条都没解析出来 | 检查 `@type{key,` 格式 |
+| `BIB_UNCLOSED_ENTRY` | warn | 条目外层括号未闭合 | 补齐条目括号并重跑文献后端 |
 
 **`HARDCODED_REF_STALE` 是本技能最独特的一条**：编号由计数器推演，
 所以"图 7 但只有 5 个图"是**可证伪**的；而"图 3 存在但指向错对象"不可证伪，
@@ -117,9 +118,14 @@
 
 | 码 | 级别 | 来源 | 说明 |
 |-|-|-|-|
-| `COMPILE_ERROR` | error | `.log` 中每个 `!` 或 `file:line:` | 附带根因表映射 |
+| `ASSET_NOT_FOUND` | error | 图片、页面或代码资源按相对路径与常见扩展名均不存在 | 补齐真实资源或修正路径，不虚构替代件 |
+| `ASSET_UNRESOLVED` | warn | 资源路径含宏或参数 | 结合真实日志和 `.fls` 核对 |
+| `INPUT_NOT_FOUND` | error | 实际执行路径上的 `\input/\include` 字面目标不存在 | 恢复文件或修正路径 |
+| `INPUT_UNRESOLVED` | warn | 动态包含或超出展开上限 | 用真实日志与 `.fls` 补充目标、引用和编号证据 |
+| `COMPILE_ERROR` | error | `.log` 中每次 `!` 或 `file:line:` | 保留每次发生及路径，不按相同消息吞并 |
 | `COMPILE_WARNING` | warn | `.log` 中的 `Warning:` | 附带根因表映射 |
-| `OVERFULL_BOX` | warn | `.log` 中 `Overfull/Underfull` | 带磅数与行区间 |
+| `OVERFULL_BOX` | warn | `.log` 中 `Overfull/Underfull` | 带磅数与行区间，按对象调整，避免整体缩放遮丑 |
+| `INVALID_PDF` | error | PDF 缺失、结构无效、零页或 `pdfinfo`/`pdftoppm` 拒绝读取 | 修复真实构建，不交付旧文件或截断文件 |
 
 ---
 

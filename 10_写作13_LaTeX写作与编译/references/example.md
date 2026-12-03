@@ -160,16 +160,16 @@ python scripts/harness_entry.py --input examples/split --out out
 ```
 
 ```
-harness: partial case=latex-case mode=static errors=3 warns=0 labels=0
+harness: partial case=latex-case mode=static errors=3 warns=0 labels=4
 ```
 
 主文件 `main.tex` 用 `\input{chapter1}` 与 `\input{chapter2.tex}` 各引一个子文件
 ——一个带 `.tex`、一个不带，两种写法都得认。子文件没有 `\documentclass`，
 **不会**被当成独立文档报错；它们的问题归到各自文件的行号上。
 
-3 条错误全部落在 `chapter2.tex`：`UNDERSCORE_IN_TEXT`、`TABULAR_COL_MISMATCH`、
-`UNDEFINED_REF`。若把 `chapter1.tex` 单独喂进去，才会出现"没有
-`\documentclass`"——那是输入不是文档，不是稿子的问题。
+3 条错误包括 `chapter1.tex` 的 `UNDERSCORE_IN_TEXT`，以及 `chapter2.tex` 的
+`TABULAR_COL_MISMATCH`、`UNDEFINED_REF`。子文件标签按实际输入顺序参与全文编号，
+所以 `sec:two` 推演为第 2 节、`eq:one` 为公式 1、`tab:two` 为表 1。若把子文件单独作为完整工程输入，才会因没有 `\documentclass` 而无法确定主文件。
 
 ---
 

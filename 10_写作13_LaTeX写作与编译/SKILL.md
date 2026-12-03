@@ -1,6 +1,6 @@
 ---
 name: latex-build-checker
-description: 检查并修复 LaTeX 论文源码：在不装 TeX 的机器上也能定位会导致编译失败的结构问题（括号/环境/数学模式/表格列数/宏包缺失），解析交叉引用与文献，推演编译轮次，对比改稿的数值与引用变动，并生成可复现清单。当需要判断"这份 .tex 能不能编译、哪里错了、改稿改对没有、别人能否复现"时使用。
+description: 创建、迁移、检查或修复 LaTeX 论文工程。适用于按模板生成可编辑 .tex、处理公式/表格/图件/引用、定位多文件编译错误、核对改稿数值与编号、执行多轮真实编译并留存 PDF/日志/复现证据；无 TeX 时进行诚实的静态检查。普通 Markdown 学术写作且不涉及 LaTeX 工程时不使用。
 ---
 
 # LaTeX 写作与编译：编译得通、改得对、交得可用、复现得了
@@ -15,22 +15,26 @@ LaTeX 的报错方式是它最大的缺陷：`! Missing $ inserted` 出现在第
 ## 在评测环境里怎么跑（优先）
 
 ```bash
-python /skills/weekly-skill/scripts/harness_entry.py --input /input --out /app/output
-python /skills/weekly-skill/scripts/harness_entry.py --require abstract,keywords
+# 原始工程预检；不要先把预检输出盖到最终 /app/output
+python /skills/weekly-skill/scripts/harness_entry.py --input /input --out /app/work/precheck --static-only
+
+# Agent 在 /app/work/project 修稿后，记录相对 /input 原工程的真实改动并复跑
+python /skills/weekly-skill/scripts/harness_entry.py \
+  --input /app/work/project --baseline /input --case /input/case.json \
+  --main main.tex --require abstract,keywords --out /app/output
 ```
 
-流程：扫描 → 结构检查 → 引用解析 → 编译（有引擎则真编译，无引擎则推演）→
-改稿对比（若同时给了原稿与改稿）→ 复现清单。
+先读 `/input/task.md`、实际任务、`case.json`、`output_contract`、模板说明和现有源码；如提供 `environment/resources.yaml`，从其所在目录解析工具和资源。自然语言要求由 Agent 映射为 `--main`、`--require`、引擎及契约值，脚本不以关键词猜测修改意图。只改任务指定内容，保留官方 `.cls/.sty/.bst`，用模板实际文档类逐项核对公式、表格数值、图件、引用和必填项。若原工程位于 `/input` 子目录，`--baseline` 必须指向该子目录，避免把其他案例材料记作删除。多个主文件时按任务或构建配置指定 `--main`，不得按修改时间或文件大小选择版本。
 
-先读实际任务、`case.json`、`output_contract`、模板要求和现有源码；如提供 `environment/resources.yaml`，从其所在目录解析工具和资源。在 `/app/work` 中改稿：只改任务指定内容，用模板实际文档类，逐项检查公式、表格数值、引用和必填项，再用 `--input /app/work/工程 --case /input/case.json` 回跑。多个主文件且无明确改稿名时用 `--main`；主动对比可指定 `--original` 和 `--revised`。禁止从改稿时间或文件大小判定哪个版本是最终稿。
+执行顺序为：原始预检 → 工作副本最小编辑 → `--baseline` 对比 → 全文结构与资源检查 → 多轮编译 → PDF/日志/版式核验。每批实质修改后重建；同一根因三次修复仍无进展时停止重复尝试，记录阻塞与所需信息。真实编译总引擎/后端预算默认 600 秒，可用 `--build-budget` 调整，给 Agent 与输出保留时间。
 
-产物包含可编辑的 `project-NNN/`、保留真实路径和哈希的 `result.json`、诊断、静态引用映射、实际有改稿才生成的 `changes.diff`，以及真实通过且收敛后才正式列出的 PDF 和日志。复现报告记录实际命令和输入；更新后须据案例核对原字段、状态与所需产物。工作副本修复、复跑、保真核对由 Agent 执行，静态报告本身不等于修改完成。运行记录未证实的事项保留不确定性。详见 [构建验证与上游参考](references/build-verification.md)。
+产物包含可编辑的 `project-NNN/`、保留路径和哈希的 `result.json`、诊断、全文引用映射、实际对比生成的 `changes.diff`，以及通过结构校验、独立 PDF 工具核验且收敛后才列出的 PDF、逐轮日志和可用时的首页 PNG。`change_log` 只把哈希真实不同的工作稿记为修改，复制工程不冒充修稿。复现报告记录实际命令、输入、版本和缺失证据。工作副本修复与版式检查由 Agent 执行；脚本静态报告不等于修改完成，自动渲染不等于人工看过。详见 [构建验证与上游参考](references/build-verification.md)。
 
 ## 四个要求怎么落实
 
 | 要求 | 脚本做什么 | 人做什么 |
 |-|-|-|
-| **编译得通** | 26 类结构检查，每条给出 file:line:col + 根因 + 改法；有引擎时解析 `.log` 的**全部**错误而非第一条 | 按 `fix` 改，别按报错行号猜 |
+| **编译得通** | 结构、资源与模板检查，定位到相对路径 file:line:col；真实构建解析日志中每次错误而非第一条 | 按根因修，不把报错行等同于犯错行 |
 | **改得对** | 引用键与 `.bib` 一致性、编号推演（图/表/式实际会是几号）、手写编号核对、改稿数值变动清单 | 确认数值变动是否有意 |
 | **交得可用** | 源码、模板和图件按相对目录交付；真编译的 PDF 随附；`label_map.json` 是静态推演 | 打开真实 PDF，逐项检查公式、浮动体和模板 |
 | **复现得了** | 记录引擎版本、宏包清单、字体、命令、轮次、每个输入的 sha256 | 按 `reproduce.md` 逐步执行 |
@@ -65,8 +69,7 @@ python scripts/texcheck.py paper.tex          # 结构检查，打印根因
 - `reproduce.md` 仍然给出轮次推演与命令序列，但标注"未经真实编译验证"。
 
 静态检查能覆盖的：括号/环境/数学模式不配对、表格列数不符、宏包未加载、命令拼错、
-`&` 与 `_` 用错位置、引用不存在、文献缺字段、编号错位。这些**占了实际编译失败的绝大多数**。
-静态检查覆盖不到的：宏包版本冲突、字体缺失、真正的排版溢出磅数。
+`&` 与 `_` 用错位置、引用不存在、文献缺字段、编号错位。静态检查不证明实际编译通过；宏包版本冲突、字体缺失和真实排版溢出只能由实际工具链确认。
 
 ## 输出的 `status` 怎么读
 
@@ -75,6 +78,8 @@ python scripts/texcheck.py paper.tex          # 结构检查，打印根因
 | `success` | 无阻断错误、真实编译收敛、输出有效 PDF、契约字段已落实 |
 | `partial` | 检出了问题，**或**没有引擎只能静态推演 —— 看 `status_reason` 区分 |
 | `error` | 输入不是可分析的 LaTeX（没有 `.tex`、没有 `\documentclass`） |
+
+`output_contract` 在最终写盘前递归绑定和校验。`additionalProperties: false` 时，`result.json` 只含允许字段，完整来源、不确定性和变更审计另存 `run-record.json`；未满足字段会把状态降为 `partial` 并同步写入原因。输出目录不得位于输入工程或 `--baseline` 内。
 
 ## 明确不做的事
 
@@ -95,13 +100,14 @@ scripts/texdiff.py       改稿对比：数值/引用/公式/标题
 scripts/texrep.py        复现清单
 scripts/report.py        人读报告（diagnostics.md）
 scripts/harness_entry.py 评测入口
+scripts/selftest.py      离线回归、故障注入与 Harbor 包体预检
 examples/                最小示例：可编译稿、有错稿、改稿前后、分文件稿 + refs.bib
 ```
 
 ## 参考
 
 - `references/error-atlas.md` — TeX 报错原文 → 根因 → 改法（查表用）
-- `references/check-codes.md` — 26 个检查码的判据与改法
+- `references/check-codes.md` — 结构、资源、引用与编译检查码的判据与改法
 - `references/reproduce-guide.md` — 复现清单该记什么、为什么
 - `references/output-contract.md` — `result.json` 字段说明
 - `references/example.md` — 好/坏文档的对照（示例，非正式答案）

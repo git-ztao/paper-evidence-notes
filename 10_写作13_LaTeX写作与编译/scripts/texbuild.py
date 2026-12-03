@@ -26,9 +26,11 @@ import hashlib
 import os
 import re
 import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ERROR = "error"
@@ -130,8 +132,8 @@ ROOT_CAUSE = [
      "缩小图片、改用 [H] 位置，或增删浮动体数量"),
 ]
 
-FILE_LINE_ERR = re.compile(r"^(.+?\.(?:tex|sty|cls|bib|bbl|aux|def|cfg)):"
-                           r"(\d+):\s*(.+)$")
+FILE_LINE_ERR = re.compile(r"^(.+?\.(?:tex|ltx|sty|cls|clo|bib|bbl|aux|def|cfg|fd|bbx|cbx|lbx|tikz|pgf|ist|xdy)):"
+                           r"(\d+):\s*(.+)$", re.I)
 BANG_ERR = re.compile(r"^!\s*(.+)$")
 L_CONTEXT = re.compile(r"^l\.(\d+)\s?(.*)$")
 WARN_LINE = re.compile(r"^(?:LaTeX|Package\s+\w+|Class\s+\w+)"
@@ -198,6 +200,76 @@ def detect_engines(only=None):
     return found
 
 
+def validate_pdf(path):
+    """Reject stale, truncated and renderer-unreadable PDFs before delivery."""
+    result = {"valid": False, "bytes": 0, "pages": None, "checks": [], "error": None}
+    path = Path(path)
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        result["error"] = str(exc)
+        return result
+    result["bytes"] = len(data)
+    result["checks"].append("header" if data.startswith(b"%PDF-") else "missing_header")
+    tail = data[-4096:]
+    result["checks"].append("startxref" if b"startxref" in tail else "missing_startxref")
+    result["checks"].append("eof" if b"%%EOF" in tail else "missing_eof")
+    basic = len(data) >= 64 and all(x in result["checks"] for x in ("header", "startxref", "eof"))
+    if not basic:
+        result["error"] = "PDF header/trailer is incomplete"
+        return result
+    page_match = re.search(rb"/Type\s*/Pages\b.{0,240}?/Count\s+(\d+)", data, re.S)
+    if page_match:
+        result["pages"] = int(page_match.group(1))
+        result["checks"].append("page_count")
+        if result["pages"] < 1:
+            result["error"] = "PDF page tree declares zero pages"
+            return result
+    else:
+        result["checks"].append("page_count_unverified")
+    pdfinfo = shutil.which("pdfinfo")
+    if pdfinfo:
+        result["checks"].append("pdfinfo")
+        try:
+            proc = subprocess.run([pdfinfo, str(path)], capture_output=True, timeout=30,
+                                  text=True, errors="replace")
+            if proc.returncode != 0:
+                result["error"] = ((proc.stderr or proc.stdout or "pdfinfo failed").strip())[-1000:]
+                return result
+            match = re.search(r"(?m)^Pages:\s+(\d+)\s*$", proc.stdout or "")
+            if not match or int(match.group(1)) < 1:
+                result["error"] = "pdfinfo did not confirm a positive page count"
+                return result
+            result["pages"] = int(match.group(1))
+        except (OSError, subprocess.SubprocessError) as exc:
+            result["error"] = "pdfinfo could not validate the file: %s" % exc
+            return result
+    result["valid"] = True
+    return result
+
+
+def render_pdf_preview(pdf_path, work_dir):
+    """Render page one when Poppler exists; never confuse rendering with review."""
+    tool = shutil.which("pdftoppm")
+    if not tool:
+        return None, {"rendered": False, "human_reviewed": False, "attempted": False,
+                      "reason": "pdftoppm unavailable"}
+    prefix = Path(work_dir) / (Path(pdf_path).stem + "-preview")
+    try:
+        proc = subprocess.run([tool, "-f", "1", "-l", "1", "-singlefile",
+                               "-png", "-r", "110", str(pdf_path), str(prefix)],
+                              capture_output=True, timeout=45)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, {"rendered": False, "human_reviewed": False, "attempted": True,
+                      "reason": str(exc)}
+    output = Path(str(prefix) + ".png")
+    rendered = proc.returncode == 0 and output.is_file() and output.stat().st_size > 0
+    return (str(output) if rendered else None), {
+        "rendered": rendered, "human_reviewed": False, "attempted": True,
+        "reason": None if rendered else (proc.stderr or b"").decode("utf-8", "replace")[-1000:],
+    }
+
+
 def explain(message):
     """Map a TeX message to (root cause, fix)."""
     for pattern, cause, fix in ROOT_CAUSE:
@@ -207,15 +279,31 @@ def explain(message):
             "看该错误上方最近的 \\begin / 命令，通常真正的错因在前面几行")
 
 
+def biblatex_backend(text):
+    """Read direct and PassOptionsToPackage declarations with one rule."""
+    direct = re.search(r"\\(?:usepackage|RequirePackage)\s*(\[[^\]]*\])?\s*\{biblatex\}", text)
+    passed = re.search(r"\\PassOptionsToPackage\s*\{([^}]*)\}\s*\{biblatex\}", text)
+    options = " ".join(x for x in ((direct.group(1) or "") if direct else "",
+                                   passed.group(1) if passed else "") if x)
+    match = re.search(r"backend\s*=\s*(bibtex8?|biber)", options, re.I)
+    if match:
+        return match.group(1).lower()
+    return "biber" if direct or passed else None
+
+
 def plan_rounds(scan, ref_info):
     """How many runs the document needs, and why each one is needed."""
     commands = [c["name"] for c in scan["commands"]]
     text = scan["source"].text
     cite_cmds = [c for c in scan["commands"] if c["name"] in
-                 ("cite", "citep", "citet", "parencite", "textcite")]
+                 ("cite", "citep", "citet", "citealt", "citealp", "citeauthor",
+                  "citeyear", "parencite", "textcite", "autocite", "footcite",
+                  "fullcite", "supercite", "nocite")]
     has_bibtex = ("bibliography" in commands)
     has_biblatex = ("addbibresource" in commands or "printbibliography" in commands)
-    has_biber = bool(re.search(r"\\usepackage\s*(\[[^\]]*\])?\{biblatex\}", text))
+    backend = biblatex_backend(text)
+    has_biber = backend == "biber"
+    has_bibtex = has_bibtex or backend in ("bibtex", "bibtex8")
     needs_aux = bool(ref_info["labels"] or ref_info["cites"]
                      or "tableofcontents" in commands
                      or "listoffigures" in commands
@@ -232,8 +320,8 @@ def plan_rounds(scan, ref_info):
         reasons.append("使用 BibTeX：共需 4 次引擎调用才能把文献排进去")
         add("latex", "第 1 轮：写出 .aux（含 \\citation 与 \\bibdata），"
                      "供 bibtex 读取；此时所有 \\cite 都还是 [?]")
-        add("bibtex", "读 .aux 与 .bib，写出 .bbl。这一步不跑，"
-                      "文献永远是 [?]")
+        add(backend if backend in ("bibtex", "bibtex8") else "bibtex",
+            "读 .aux 与 .bib，写出 .bbl。这一步不跑，文献永远是 [?]")
         add("latex", "读 .bbl 排出文献表，同时把文献序号写回 .aux")
         add("latex", "上一轮文献序号变化会改变 \\cite 的显示，需再跑一轮收敛")
     elif has_biblatex and has_biber:
@@ -276,7 +364,7 @@ def parse_log(text, main_name=""):
             if msg and not msg.startswith("LaTeX Warning"):
                 cause, fix = explain(msg)
                 errors.append({
-                    "file": os.path.basename(match.group(1)),
+                    "file": re.sub(r"^\./", "", match.group(1).replace("\\", "/")),
                     "line": int(match.group(2)),
                     "message": msg,
                     "context": _context(lines, i),
@@ -297,9 +385,10 @@ def parse_log(text, main_name=""):
                     ctx = lm.group(2)
                     break
             cause, fix = explain(msg)
-            errors.append({"file": main_name, "line": lineno,
+            errors.append({"file": None, "line": lineno,
                            "message": msg, "context": ctx,
-                           "root_cause": cause, "fix": fix})
+                           "root_cause": cause, "fix": fix,
+                           "evidence": "TeX 的 ! 诊断未给出当前文件栈；不擅自归到主文件"})
             i += 1
             continue
         match = WARN_LINE.match(line.strip())
@@ -323,17 +412,11 @@ def parse_log(text, main_name=""):
                 "line_to": int(match.group(4)) if match.group(4) else None,
             })
         i += 1
-    def fingerprint(value):
-        return re.sub(r"^(?:! )?(?:LaTeX|Package [\w-]+) Error:\s*", "", value.strip(), flags=re.I).rstrip(".")
-    errors.sort(key=lambda e: (not bool(e.get("line")), e.get("file") == main_name))
-    dedup = {}
-    for item in errors:
-        key = (item["file"], item["line"], fingerprint(item["message"]))
-        if item["file"] == main_name and any(k[2] == key[2] and (key[1] is None or k[1] == key[1])
-                                               for k in dedup):
-            continue
-        dedup.setdefault(key, item)
-    return {"errors": list(dedup.values()), "warnings": warnings, "overfull": overfull}
+    # Do not collapse equal messages: repeated missing commands or brace errors
+    # can occur at distinct sites even when TeX omits file/line information.
+    # The runner parses either the final log or stdout, not both, so retaining
+    # every occurrence here does not duplicate the same Tectonic event.
+    return {"errors": errors, "warnings": warnings, "overfull": overfull}
 
 
 def _context(lines, index):
@@ -341,6 +424,18 @@ def _context(lines, index):
         if lines[k].strip():
             return lines[k].strip()
     return ""
+
+
+def decode_evidence(data):
+    if isinstance(data, str):
+        return data
+    raw = data or b""
+    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            pass
+    return raw.decode("latin-1", "replace")
 
 
 def aux_fingerprint(aux_path):
@@ -353,7 +448,8 @@ def aux_fingerprint(aux_path):
     return hashlib.sha256(data).hexdigest()[:16]
 
 
-def run_live(tex_path, engine, out_dir, max_runs=4, timeout=120, *, driver=None, bundle=None):
+def run_live(tex_path, engine, out_dir, max_runs=4, timeout=120, *, driver=None, bundle=None,
+             budget=600):
     """Run the engine up to `max_runs` times, stopping when .aux stops changing.
 
     `engine["prefix"]` is prepended to the argument list. Real installations
@@ -375,8 +471,8 @@ def run_live(tex_path, engine, out_dir, max_runs=4, timeout=120, *, driver=None,
         cmd = executable + ["-norc", "-pdf"] + opts + ["-outdir=" + work, input_name]
     elif name == "tectonic":
         # The default bundle cache is offline. A supplied local bundle also works.
-        cmd = executable + ["--untrusted", "--only-cached", "--keep-logs",
-                            "--keep-intermediates", "--makefile-rules",
+        cmd = executable + ["--untrusted", "--only-cached", "-Z", "continue-on-errors",
+                            "--keep-logs", "--keep-intermediates", "--makefile-rules",
                             str(Path(work) / (base + ".deps.mk")), "--outdir", work]
         if bundle:
             cmd += ["--bundle", str(bundle)]
@@ -392,34 +488,52 @@ def run_live(tex_path, engine, out_dir, max_runs=4, timeout=120, *, driver=None,
     tool_output = ""
     bib_seen = None
     pdf = Path(work) / (base + ".pdf")
+    pass_logs = []
+    pdf_validation = None
+    preview_path = None
+    visual_check = {"rendered": False, "human_reviewed": False, "attempted": False,
+                    "reason": "not attempted"}
+    deadline = time.monotonic() + budget
     env = os.environ.copy()
     env.update({"openin_any": "p", "openout_any": "p"})
     for k in ("LATEXMKRC", "TECTONIC_UNTRUSTED_MODE"):
         env.pop(k, None)
 
     def call(argv, cwd, kind):
+        remaining = deadline - time.monotonic()
         try:
-            proc = subprocess.run(argv, cwd=cwd, capture_output=True, timeout=timeout,
-                                  text=True, errors="replace", env=env)
-            code, output = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(argv, 0)
+            proc = subprocess.run(argv, cwd=cwd, capture_output=True,
+                                  timeout=min(timeout, max(0.001, remaining)), env=env)
+            output = decode_evidence(proc.stdout or b"") + decode_evidence(proc.stderr or b"")
+            code = proc.returncode
         except subprocess.TimeoutExpired:
-            code, output = "timeout", "Compile process exceeded its time limit"
+            code, output = "timeout", "Compile process exceeded its per-call or total build budget"
         except OSError as exc:
             code, output = "failed_to_start", str(exc)
+        display_cmd = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
         runs.append({"run": len(runs) + 1, "tool": kind, "exit": code,
-                     "argv": argv, "cwd": cwd, "cmd": " ".join(argv), "stdout_tail": output[-6000:]})
+                     "argv": argv, "cwd": cwd, "cmd": display_cmd, "stdout_tail": output[-6000:]})
+        transcript = Path(work) / ("pass-%02d-%s.stdout.log" % (len(runs), kind))
+        transcript.write_text(output, encoding="utf-8", errors="replace")
+        pass_logs.append(str(transcript))
         return code, output
 
     def read(path):
         try:
-            return Path(path).read_text(encoding="utf-8", errors="replace")
+            return decode_evidence(Path(path).read_bytes())
         except OSError:
             return ""
 
     for _ in range(1 if name in ("latexmk", "tectonic") else max_runs):
         code, tool_output = call(cmd, os.path.dirname(tex_path), name)
         log_text = read(log_path)
-        parsed = parse_log((tool_output + "\n" + log_text) if name == "tectonic" else (log_text or tool_output), os.path.basename(tex_path))
+        if log_text:
+            pass_log = Path(work) / ("pass-%02d-%s.tex.log" % (len(runs), name))
+            pass_log.write_text(log_text, encoding="utf-8", errors="replace")
+            pass_logs.append(str(pass_log))
+        parsed = parse_log(log_text or tool_output, os.path.basename(tex_path))
         if code != 0 or parsed["errors"]:
             error = f"{name} returned {code}" if code != 0 else f"{name} logged errors"
             break
@@ -439,7 +553,10 @@ def run_live(tex_path, engine, out_dir, max_runs=4, timeout=120, *, driver=None,
             ("bibtex", hashlib.sha256("\n".join(sorted(bib_parts)).encode()).hexdigest())
             if any(x.startswith("\\bibdata") for x in bib_parts) else None)
         if name not in ("latexmk", "tectonic") and bib and bib != bib_seen:
-            tool = driver if driver in ("bibtex", "biber") else bib[0]
+            configured = biblatex_backend(read(tex_path))
+            conventional = configured if configured in ("bibtex", "bibtex8") else "bibtex"
+            tool = driver if driver in ("bibtex", "bibtex8", "biber") else (
+                conventional if bib[0] == "bibtex" else bib[0])
             bin_path = shutil.which(tool) or shutil.which(tool, path=os.path.dirname(engine["path"]))
             if not bin_path:
                 error = f"required bibliography tool unavailable: {tool}"
@@ -458,22 +575,41 @@ def run_live(tex_path, engine, out_dir, max_runs=4, timeout=120, *, driver=None,
         if name == "tectonic" and bcf.is_file() and not (Path(work) / (base + ".bbl")).is_file():
             error = "Tectonic run did not resolve biblatex/biber; select an explicit TeX Live engine with biber"
             break
-        try:
-            with pdf.open("rb") as handle:
-                pdf_ok = handle.read(5) == b"%PDF-"
-        except OSError:
-            pdf_ok = False
+        pdf_validation = validate_pdf(pdf)
         rerun = bool(NEEDS_RERUN.search(log_text or tool_output))
-        if pdf_ok and log_text and not rerun and (name in ("latexmk", "tectonic") or fingerprints == previous):
+        stable = (name in ("latexmk", "tectonic") or fingerprints == previous
+                  or (previous is None and not fingerprints))
+        if pdf_validation["valid"] and (log_text or tool_output) and not rerun and stable:
             converged = True
             break
+        if not pdf_validation["valid"] and not rerun:
+            error = "PDF validation failed: " + (pdf_validation.get("error") or "unknown")
+            break
         previous = fingerprints
+    if converged:
+        preview_path, visual_check = render_pdf_preview(pdf, work)
+        externally_checked = "pdfinfo" in (pdf_validation or {}).get("checks", [])
+        if visual_check.get("attempted") and not visual_check.get("rendered"):
+            converged = False
+            error = "PDF renderer rejected the product: " + (visual_check.get("reason") or "unknown")
+        elif not visual_check.get("attempted") and not externally_checked:
+            converged = False
+            error = "No independent PDF validator available (pdfinfo or pdftoppm)"
+        if not converged:
+            pdf_validation = dict(pdf_validation or {})
+            pdf_validation["valid"] = False
+            pdf_validation["error"] = error
     if not converged and not error:
-        error = "No convergence or clean PDF within the run budget"
+        error = "No convergence or validated PDF within the run budget"
     return {"mode": "live", "engine": engine, "runs": runs, "work_dir": work,
             "converged": converged, "log": log_text, "error": error,
             "log_path": log_path if Path(log_path).is_file() else None,
             "pdf_path": str(pdf) if converged else None,
+            "pdf_validation": pdf_validation,
+            "preview_path": preview_path,
+            "visual_check": visual_check,
+            "build_budget_seconds": budget,
+            "pass_logs": pass_logs,
             "recorder_path": str(Path(work) / (base + ".fls")) if (Path(work) / (base + ".fls")).is_file() else None,
             "dependency_path": str(Path(work) / (base + ".deps.mk")) if (Path(work) / (base + ".deps.mk")).is_file() else None,
             "parsed": parse_log(log_text or tool_output, os.path.basename(tex_path))}

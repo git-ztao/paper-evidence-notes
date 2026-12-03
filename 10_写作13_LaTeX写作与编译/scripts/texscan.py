@@ -71,7 +71,7 @@ COLSPEC_ENVS = frozenset(["tabular", "tabular*", "tabularx", "tabulary",
 # one is available, and by the reference resolver for \label/\ref/\cite.
 ARG_ONLY = frozenset("""
 documentclass usepackage RequirePackage PassOptionsToPackage
-label ref pageref eqref autoref nameref cref Cref crefrange
+label ref pageref eqref autoref nameref cref Cref crefrange Crefrange
 cite citep citet citealt citealp citeauthor citeyear nocite
 parencite textcite autocite footcite fullcite
 bibliography bibliographystyle addbibresource printbibliography
@@ -333,6 +333,8 @@ class _Scanner(object):
             self._verb()
         elif name in ARG_ONLY:
             save = self.i
+            if self.peek() == "*":
+                self.i += 1
             if self.peek() == "[":
                 self._skip_optional()
             self._skip_space_and_comments()
@@ -342,12 +344,21 @@ class _Scanner(object):
             arg = self._group_after()
             if arg is not None:
                 record["arg"] = arg
+                if name in ("crefrange", "Crefrange", "setcounter", "addtocounter"):
+                    second = self._group_after()
+                    if second is not None:
+                        record["arg2"] = second
             else:
                 self.i = save
 
     def _begin_env(self, label, start):
         entry = {"kind": "begin", "name": label, "offset": start}
         if label in COLSPEC_ENVS:
+            if label in ("tabular*", "tabularx", "tabulary"):
+                # These environments take a target width before the column spec.
+                self._skip_space_and_comments()
+                if self.peek() == "{":
+                    self._read_group()
             spec = self._colspec_after()
             if spec is not None:
                 entry["colspec"] = spec

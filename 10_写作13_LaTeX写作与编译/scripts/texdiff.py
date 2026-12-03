@@ -112,7 +112,7 @@ def _refs_list(scan):
     out = []
     for cmd in scan["commands"]:
         if cmd["name"] in texrefs.REF_CMDS and cmd.get("arg"):
-            for key in texrefs._split_keys(cmd["arg"]):
+            for key in texrefs.command_ref_keys(cmd):
                 out.append({"cmd": cmd["name"], "key": key,
                             "line": cmd["line"], "offset": cmd["offset"]})
     return out
@@ -131,7 +131,7 @@ def _cites_list(scan):
 def _math_list(scan):
     src = scan["source"]
     out = []
-    for span in scan["math"]:
+    for span in texcheck.math_regions(scan):
         body = src.text[span["start"]:span["end"]]
         norm = re.sub(r"\s+", "", body)
         out.append({"body": body, "norm": norm, "line": span["line"],

@@ -109,8 +109,7 @@ pdflatex -interaction=nonstopmode -file-line-error \
 
 ## 五、产物
 
-对 `.pdf` 和 `.aux` 计算 sha256。同样的输入、同样的引擎、同样的轮次，
-PDF 应当逐字节相同（除非文档里有 `\today` 或随机数）。
+对 `.pdf` 和 `.aux` 计算 sha256。相同输入、引擎和轮次是复核前提；只有排除了时间戳、随机数、环境路径和其他非确定因素后，才把字节级相等作为有效判据。语义与版式一致不能由 PDF 哈希相等替代检查。
 
 `reproduce.json` 的 `outputs[].sha256` 就是这一项。无引擎时为空数组。
 
